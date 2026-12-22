@@ -10,12 +10,18 @@ class Settings(BaseSettings):
     pokevee_bot_username: str = "Pokeveebot"
 
     sqlite_path: str = "/app/data/pokevee_dex.db"
+    database_url: str | None = None
     seed_json_path: str = "/app/data/pokemon_ev_data.json"
     timezone: str = "Asia/Kolkata"
     pin_timeout_minutes: int = 20
 
     backup_hour: int = 0
     backup_minute: int = 5
+
+    # Optional webhook mode (for Render / cloud hosting)
+    webhook_url: str | None = None
+    webhook_secret: str = "pokevee-dex-webhook-secret"
+    port: int = 8080
 
 
 settings = Settings()

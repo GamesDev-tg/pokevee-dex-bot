@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: pokevee-dex-bot
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: BOT_USERNAME
+        value: VeeStatBot
+      - key: OWNER_TELEGRAM_ID
+        sync: false
+      - key: POKEVEE_BOT_USERNAME
+        value: Pokeveebot
+      - key: DATABASE_URL
+        sync: false
+      - key: WEBHOOK_URL
+        sync: false
+      - key: WEBHOOK_SECRET
+        generateValue: true
+      - key: TIMEZONE
+        value: Asia/Kolkata
+      - key: PIN_TIMEOUT_MINUTES
+        value: "20"
+      - key: BACKUP_HOUR
+        value: "0"
+      - key: BACKUP_MINUTE
+        value: "5"

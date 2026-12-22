@@ -935,7 +935,44 @@ async def main() -> None:
     )
     asyncio.create_task(pin_timeout_loop(bot))
     asyncio.create_task(daily_backup_loop(bot))
-    await dp.start_polling(bot)
+
+    if settings.webhook_url:
+        from aiohttp import web
+        from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
+
+        webhook_path = f"/webhook/{settings.webhook_secret}"
+        full_webhook_url = f"{settings.webhook_url.rstrip('/')}{webhook_path}"
+
+        async def health(_request: web.Request) -> web.Response:
+            return web.json_response({"ok": True, "bot": settings.bot_username})
+
+        async def on_startup(app: web.Application) -> None:
+            await bot.set_webhook(full_webhook_url, secret_token=settings.webhook_secret)
+            logging.info("Webhook set to %s", full_webhook_url)
+
+        async def on_shutdown(app: web.Application) -> None:
+            await bot.session.close()
+
+        app = web.Application()
+        app.router.add_get("/", health)
+        app.router.add_get("/health", health)
+        SimpleRequestHandler(
+            dispatcher=dp,
+            bot=bot,
+            secret_token=settings.webhook_secret,
+        ).register(app, path=webhook_path)
+        setup_application(app, dp, bot=bot)
+        app.on_startup.append(on_startup)
+        app.on_shutdown.append(on_shutdown)
+
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "0.0.0.0", settings.port)
+        logging.info("Starting webhook server on port %s", settings.port)
+        await site.start()
+        await asyncio.Event().wait()
+    else:
+        await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
