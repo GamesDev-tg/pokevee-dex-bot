@@ -1014,17 +1014,25 @@ async def cmd_tpin(message: Message, bot: Bot) -> None:
             "Reply to a started battle message with <code>/tpin</code> or <code>/tpin 5m</code> (1–20 minutes)."
         )
         return
-    text = message.reply_to_message.text or ""
+    reply = message.reply_to_message
+    sender_username = (reply.from_user.username or "").lower() if reply.from_user else ""
+    if sender_username != settings.pokevee_bot_username.lower():
+        await message.answer(
+            f"<code>/tpin</code> only works on started battle messages from <b>@{html.escape(settings.pokevee_bot_username)}</b>."
+        )
+        return
+    text = reply.text or ""
     parsed = parse_pokevee_message(text)
     if parsed.state == "challenge":
         await message.answer("Skipped: that's an unaccepted challenge lobby message, not a started battle.")
         return
-    is_admin = db.is_bot_admin(message.from_user.id)
-    if not is_admin and parsed.state != "battle_start":
-        await message.answer("Members can only use <code>/tpin</code> on a started @Pokeveebot battle message.")
+    if parsed.state != "battle_start":
+        await message.answer(
+            f"<code>/tpin</code> only works on started <b>@{html.escape(settings.pokevee_bot_username)}</b> battle messages."
+        )
         return
     minutes = parse_tpin_minutes(message.text or "")
-    target_msg_id = message.reply_to_message.message_id
+    target_msg_id = reply.message_id
     try:
         active = db.get_active_pin(message.chat.id)
         if active and active["message_id"] != target_msg_id:
