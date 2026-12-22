@@ -294,6 +294,13 @@ async def apply_battle_state(bot: Bot, chat_id: int, msg_id: int | None, text: s
         db.upsert_synced_move(mv["name"], mv["type"], mv["power"], mv["accuracy"])
 
     if parsed.state == "battle_start" and msg_id:
+        active = db.get_active_pin(chat_id)
+        if active and active["message_id"] != msg_id:
+            try:
+                await bot.unpin_chat_message(chat_id=chat_id, message_id=active["message_id"])
+            except Exception:
+                pass
+            db.clear_active_pin(chat_id)
         try:
             await bot.pin_chat_message(chat_id=chat_id, message_id=msg_id, disable_notification=True)
             db.set_active_pin(chat_id, msg_id)
@@ -301,6 +308,11 @@ async def apply_battle_state(bot: Bot, chat_id: int, msg_id: int | None, text: s
             return {"action": "pinned", "parsed": parsed}
         except Exception as exc:
             logging.warning("Pin failed in %s: %s", chat_id, exc)
+            await send_log(
+                bot,
+                f"⚠️ <b>Pin failed</b> in chat <code>{chat_id}</code> (msg <code>{msg_id}</code>): "
+                f"<code>{html.escape(str(exc))}</code>\nMake sure the bot is Admin with <b>Pin Messages</b> enabled.",
+            )
             return {"action": "pin_failed", "parsed": parsed}
 
     if parsed.state == "battle_end":
@@ -786,6 +798,73 @@ async def cmd_setprice(message: Message, bot: Bot) -> None:
     await send_log(bot, f"Giveaway #{updated['id']} price set to {updated['pearls_each']:,} pearls/token.")
 
 
+@dp.message(Command("sell"))
+async def cmd_sell(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    g = db.get_active_giveaway(message.chat.id)
+    if not g:
+        await message.answer("No active lottery/giveaway. Start one with <code>/giveaway 100 100</code>.")
+        return
+
+    parts = (message.text or "").split()
+    target_id: int | None = None
+    target_name = "Player"
+    target_username: str | None = None
+    count: int | None = None
+
+    if message.reply_to_message and message.reply_to_message.from_user and len(parts) == 2 and parts[1].isdigit():
+        u = message.reply_to_message.from_user
+        target_id = u.id
+        target_name = u.full_name
+        target_username = u.username
+        count = int(parts[1])
+    elif len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+        target_id = int(parts[1])
+        target_name = f"User {target_id}"
+        count = int(parts[2])
+    else:
+        await message.answer(
+            "Usage:\n"
+            "• Reply to player: <code>/sell 5</code>\n"
+            "• Or by ID: <code>/sell 123456789 5</code>"
+        )
+        return
+
+    if not count or count <= 0:
+        await message.answer("Ticket count must be at least 1.")
+        return
+
+    tickets = db.assign_tickets(g["id"], target_id, target_username, target_name, count, message.from_user.id)
+    if not tickets:
+        summary = db.get_ticket_summary(g["id"], prize_pct=90)
+        await message.answer(f"Not enough tickets remaining. Remaining: <b>{summary.get('remaining', 0)}</b>.")
+        return
+
+    summary = db.get_ticket_summary(g["id"], prize_pct=90)
+    t_range = f"#{tickets[0]}" if len(tickets) == 1 else f"#{tickets[0]}–#{tickets[-1]}"
+    await message.answer(
+        f"✅ Assigned <b>{len(tickets)}</b> ticket(s) (<code>{t_range}</code>) to <b>{html.escape(target_name)}</b>.\n"
+        f"• Sold: <b>{summary['sold']} / {summary['total_tickets']}</b>\n"
+        f"• Collected: <b>{summary['collected']:,}</b>\n"
+        f"• Prize Pool (90%): <b>{summary['prize_pool']:,}</b> · Event Fund (10%): <b>{summary['fund_cut']:,}</b>"
+    )
+    await send_log(
+        bot,
+        f"🎟️ Sold {len(tickets)} ticket(s) ({t_range}) to {html.escape(target_name)} "
+        f"(<code>{target_id}</code>) by {html.escape(message.from_user.full_name)}.",
+    )
+
+
+@dp.message(Command("fund"))
+async def cmd_fund(message: Message) -> None:
+    bal = db.get_event_fund_balance()
+    await message.answer(
+        f"🏦 <b>Community Event / Mini-Game Fund</b>\n"
+        f"Balance: <b>{bal:,}</b> (from 10% of completed lotteries)"
+    )
+
+
 @dp.message(Command("draw"))
 async def cmd_draw(message: Message, bot: Bot) -> None:
     if not message.from_user or not db.is_bot_admin(message.from_user.id):
@@ -793,6 +872,26 @@ async def cmd_draw(message: Message, bot: Bot) -> None:
     g = db.get_active_giveaway(message.chat.id)
     if not g:
         await message.answer("No active giveaway to draw.")
+        return
+    lottery_res = db.draw_lottery_winners(g["id"], prize_pct=90)
+    if lottery_res:
+        s = lottery_res["summary"]
+        medals = ["1st", "2nd", "3rd"]
+        lines = [
+            f"🏆 <b>Lottery #{g['id']} Results!</b>",
+            f"Sold: <b>{s['sold']} / {s['total_tickets']}</b> · Collected: <b>{s['collected']:,}</b>",
+            f"Prize Pool (90%): <b>{s['prize_pool']:,}</b> · Event Fund (10%): <b>{s['fund_cut']:,}</b>\n",
+        ]
+        for w in lottery_res["winners"]:
+            label = f"@{w['username']}" if w["username"] else w["full_name"]
+            rank_label = medals[w["rank"] - 1] if w["rank"] <= len(medals) else f"#{w['rank']}"
+            lines.append(
+                f"• <b>{rank_label}:</b> {html.escape(label)} (Ticket <code>#{w['ticket_no']}</code>) — "
+                f"<b>{w['amount']:,}</b>"
+            )
+        msg = "\n".join(lines)
+        await message.answer(msg)
+        await send_log(bot, msg)
         return
     await announce_draw(bot, message.chat.id, g["id"])
 

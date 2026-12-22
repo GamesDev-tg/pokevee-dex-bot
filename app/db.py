@@ -133,6 +133,25 @@ class Database:
                     joined_at TEXT NOT NULL,
                     PRIMARY KEY (giveaway_id, user_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS lottery_tickets (
+                    giveaway_id INTEGER NOT NULL,
+                    ticket_no INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    full_name TEXT NOT NULL,
+                    assigned_by INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (giveaway_id, ticket_no)
+                );
+
+                CREATE TABLE IF NOT EXISTS event_fund_ledger (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    giveaway_id INTEGER,
+                    amount INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
             conn.commit()
@@ -482,6 +501,120 @@ class Database:
             )
             conn.commit()
             return cur.rowcount > 0
+
+    # ---- Funded Numbered Ticket Lottery (90% Prize Pool / 10% Event Fund) ----
+    def assign_tickets(
+        self,
+        giveaway_id: int,
+        user_id: int,
+        username: str | None,
+        full_name: str,
+        count: int,
+        assigned_by: int,
+    ) -> list[int]:
+        if count <= 0:
+            return []
+        with self._conn() as conn:
+            g = conn.execute("SELECT total_tokens FROM giveaways WHERE id = ?", (giveaway_id,)).fetchone()
+            if not g:
+                return []
+            total = int(g["total_tokens"])
+            row = conn.execute(
+                "SELECT COALESCE(MAX(ticket_no), 0) AS max_no FROM lottery_tickets WHERE giveaway_id = ?",
+                (giveaway_id,),
+            ).fetchone()
+            start = int(row["max_no"]) + 1
+            remaining = total - (start - 1)
+            if remaining <= 0 or count > remaining:
+                return []
+            assigned = list(range(start, start + count))
+            ts = now_iso()
+            for tno in assigned:
+                conn.execute(
+                    """
+                    INSERT INTO lottery_tickets (giveaway_id, ticket_no, user_id, username, full_name, assigned_by, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (giveaway_id, tno, user_id, username, full_name, assigned_by, ts),
+                )
+            conn.commit()
+            return assigned
+
+    def get_ticket_summary(self, giveaway_id: int, prize_pct: int = 90) -> dict:
+        with self._conn() as conn:
+            g = conn.execute("SELECT * FROM giveaways WHERE id = ?", (giveaway_id,)).fetchone()
+            if not g:
+                return {}
+            sold = int(
+                conn.execute("SELECT COUNT(*) FROM lottery_tickets WHERE giveaway_id = ?", (giveaway_id,)).fetchone()[0]
+            )
+            total = int(g["total_tokens"])
+            price = int(g["pearls_each"])
+            collected = sold * price
+            prize_pool = (collected * prize_pct) // 100
+            fund_cut = collected - prize_pool
+            return {
+                "giveaway_id": giveaway_id,
+                "total_tickets": total,
+                "sold": sold,
+                "remaining": max(0, total - sold),
+                "price_each": price,
+                "collected": collected,
+                "prize_pct": prize_pct,
+                "prize_pool": prize_pool,
+                "fund_cut": fund_cut,
+            }
+
+    def draw_lottery_winners(self, giveaway_id: int, prize_pct: int = 90) -> dict | None:
+        with self._conn() as conn:
+            tickets = conn.execute(
+                "SELECT ticket_no, user_id, username, full_name FROM lottery_tickets WHERE giveaway_id = ?",
+                (giveaway_id,),
+            ).fetchall()
+            if not tickets:
+                return None
+            summary = self.get_ticket_summary(giveaway_id, prize_pct=prize_pct)
+            pool = list(tickets)
+            random.shuffle(pool)
+            winners = []
+            seen_users: set[int] = set()
+            for t in pool:
+                uid = int(t["user_id"])
+                if uid in seen_users:
+                    continue
+                seen_users.add(uid)
+                winners.append(dict(t))
+                if len(winners) >= 3:
+                    break
+            shares = split_prize_pool(summary["prize_pool"], len(winners))
+            results = []
+            for idx, (w, amount) in enumerate(zip(winners, shares), 1):
+                results.append(
+                    {
+                        "rank": idx,
+                        "ticket_no": w["ticket_no"],
+                        "user_id": w["user_id"],
+                        "username": w["username"],
+                        "full_name": w["full_name"],
+                        "amount": amount,
+                    }
+                )
+            conn.execute(
+                "UPDATE giveaways SET status = 'drawn', closed_at = ? WHERE id = ?",
+                (now_iso(), giveaway_id),
+            )
+            if summary["fund_cut"] > 0:
+                conn.execute(
+                    "INSERT INTO event_fund_ledger (giveaway_id, amount, note, created_at) VALUES (?, ?, ?, ?)",
+                    (giveaway_id, summary["fund_cut"], f"Lottery #{giveaway_id} ({100 - prize_pct}% Event Fund)", now_iso()),
+                )
+            conn.commit()
+            return {"summary": summary, "winners": results}
+
+    def get_event_fund_balance(self) -> int:
+        with self._conn() as conn:
+            row = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM event_fund_ledger").fetchone()
+        return int(row[0]) if row else 0
 
     # ---- Export & Daily Backup ----
     def export_all_to_files(self, out_dir: str = "/app/data/exports") -> tuple[Path, Path, Path | None]:
