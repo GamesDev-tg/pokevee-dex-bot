@@ -24,7 +24,7 @@ from aiogram.types import (
 from app.config import settings
 from app.db import Database, split_prize_pool, today_iso
 from app.parser import parse_pokevee_message
-from app.pokedex import PokedexService, make_stat_bar, speed_tiers
+from app.pokedex import PokedexService, derive_ev_variants, make_stat_bar, speed_tiers
 from app.types_chart import COUNTER_MOVE_HINTS, TYPE_EMOJI, get_defensive_profile, normalize_type
 
 logging.basicConfig(level=logging.INFO)
@@ -218,6 +218,34 @@ def render_speed_card(mon: dict) -> str:
     )
 
 
+def render_ev_builds_card(mon: dict) -> str:
+    variants = derive_ev_variants(mon)
+    lines = [
+        f"🧪 <b>{html.escape(mon['name'])} — EV &amp; Nature Builds</b>",
+        f"{format_types(mon['types'])} · <b>BST:</b> {sum(mon['stats'].values())}\n",
+    ]
+    for i, v in enumerate(variants, 1):
+        lines.append(
+            f"<b>{i}. {html.escape(v['label'])}</b> — <i>{html.escape(v['role'])}</i>\n"
+            f"   • EVs: <code>{html.escape(v['ev_spread'])}</code>\n"
+            f"   • Nature: {html.escape(v['nature'])}"
+        )
+    return "\n".join(lines)
+
+
+def ev_buttons(name: str) -> InlineKeyboardMarkup:
+    key = name.lower().replace(" ", "_")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📊 EV Build", callback_data=f"bld:{key}"),
+                InlineKeyboardButton(text="⚔️ Counters", callback_data=f"ctr:{key}"),
+                InlineKeyboardButton(text="⚡ Speed Tiers", callback_data=f"spd:{key}"),
+            ]
+        ]
+    )
+
+
 def build_buttons(name: str) -> InlineKeyboardMarkup:
     key = name.lower().replace(" ", "_")
     return InlineKeyboardMarkup(
@@ -225,7 +253,10 @@ def build_buttons(name: str) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(text="⚔️ Counters", callback_data=f"ctr:{key}"),
                 InlineKeyboardButton(text="⚡ Speed Tiers", callback_data=f"spd:{key}"),
-            ]
+            ],
+            [
+                InlineKeyboardButton(text="🧪 More EV / Nature Builds", callback_data=f"evs:{key}"),
+            ],
         ]
     )
 
@@ -1006,6 +1037,15 @@ async def cb_giveaway_draw(callback: CallbackQuery, bot: Bot) -> None:
     gid = int(callback.data.split(":", 1)[1])
     await callback.answer("Drawing winners...")
     await announce_draw(bot, callback.message.chat.id, gid)
+
+
+@dp.callback_query(F.data.startswith("evs:"))
+async def cb_ev_builds(callback: CallbackQuery) -> None:
+    name = callback.data.split(":", 1)[1].replace("_", " ")
+    mon = await dex.get_pokemon(name)
+    if mon:
+        await edit_pokemon_card(callback, mon, render_ev_builds_card(mon), ev_buttons(mon["name"]))
+    await callback.answer()
 
 
 @dp.callback_query(F.data.startswith("ctr:"))

@@ -25,6 +25,64 @@ def derive_ev_build(stats: dict[str, int]) -> tuple[str, str, str]:
     return "252 HP / 4 Def / 252 SpD", "Calm (+SpD, -Atk)" if spa >= atk else "Careful (+SpD, -SpA)", "Special Wall"
 
 
+def derive_ev_variants(mon: dict) -> list[dict[str, str]]:
+    """Return 3-4 distinct EV spread & Nature presets tailored to a Pokémon's base stats."""
+    s = mon["stats"]
+    atk, df, spa, spd, spe = s["atk"], s["def"], s["spa"], s["spd"], s["spe"]
+    variants: list[dict[str, str]] = [
+        {
+            "label": "Default",
+            "role": mon["role"],
+            "ev_spread": mon["ev_spread"],
+            "nature": mon["nature"],
+        }
+    ]
+
+    candidates: list[dict[str, str]] = []
+    if atk >= spa:
+        candidates.extend([
+            {"label": "Max Atk", "role": "Wallbreaker", "ev_spread": "252 HP / 252 Atk / 4 SpD", "nature": "Adamant (+Atk, -SpA)"},
+            {"label": "Fast Atk", "role": "Fast Physical", "ev_spread": "252 Atk / 4 SpD / 252 Spe", "nature": "Jolly (+Spe, -SpA)"},
+        ])
+        if spa >= 75:
+            candidates.append(
+                {"label": "Mixed", "role": "Mixed Attacker", "ev_spread": "128 Atk / 128 SpA / 252 Spe", "nature": "Naive (+Spe, -SpD)"}
+            )
+    else:
+        candidates.extend([
+            {"label": "Max SpA", "role": "Special Breaker", "ev_spread": "252 HP / 252 SpA / 4 SpD", "nature": "Modest (+SpA, -Atk)"},
+            {"label": "Fast SpA", "role": "Fast Special", "ev_spread": "252 SpA / 4 SpD / 252 Spe", "nature": "Timid (+Spe, -Atk)"},
+        ])
+        if atk >= 75:
+            candidates.append(
+                {"label": "Mixed", "role": "Mixed Attacker", "ev_spread": "128 Atk / 128 SpA / 252 Spe", "nature": "Hasty (+Spe, -Def)"}
+            )
+
+    if df >= spd:
+        candidates.append(
+            {"label": "Phys Tank", "role": "Physical Wall", "ev_spread": "252 HP / 252 Def / 4 SpD", "nature": "Impish (+Def, -SpA)" if atk >= spa else "Bold (+Def, -Atk)"}
+        )
+    else:
+        candidates.append(
+            {"label": "SpD Tank", "role": "Special Wall", "ev_spread": "252 HP / 4 Def / 252 SpD", "nature": "Careful (+SpD, -SpA)" if atk >= spa else "Calm (+SpD, -Atk)"}
+        )
+
+    if spe <= 60:
+        candidates.append(
+            {"label": "Trick Room", "role": "Trick Room", "ev_spread": "252 HP / 252 Atk / 4 Def" if atk >= spa else "252 HP / 252 SpA / 4 Def", "nature": "Brave (+Atk, -Spe)" if atk >= spa else "Quiet (+SpA, -Spe)"}
+        )
+
+    seen = {(variants[0]["ev_spread"], variants[0]["nature"])}
+    for c in candidates:
+        key = (c["ev_spread"], c["nature"])
+        if key not in seen:
+            seen.add(key)
+            variants.append(c)
+        if len(variants) >= 4:
+            break
+    return variants
+
+
 def calc_stat(base: int, level: int, iv: int = 31, ev: int = 0, nature_mult: float = 1.0, is_hp: bool = False) -> int:
     if is_hp:
         if base == 1:
