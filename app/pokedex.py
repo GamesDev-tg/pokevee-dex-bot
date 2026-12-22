@@ -96,12 +96,10 @@ def speed_tiers(base_spe: int, level: int = 100) -> dict[str, int]:
     neutral_0 = calc_stat(base_spe, level, iv=31, ev=0, nature_mult=1.0)
     neutral_252 = calc_stat(base_spe, level, iv=31, ev=252, nature_mult=1.0)
     pos_252 = calc_stat(base_spe, level, iv=31, ev=252, nature_mult=1.1)
-    scarf_pos = math.floor(pos_252 * 1.5)
     return {
         "neutral_0": neutral_0,
         "neutral_252": neutral_252,
         "pos_252": pos_252,
-        "scarf_pos": scarf_pos,
     }
 
 

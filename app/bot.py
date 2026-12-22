@@ -213,9 +213,9 @@ def render_speed_card(mon: dict) -> str:
     return (
         f"⚡ <b>{html.escape(mon['name'])} Speed Tiers</b> (Base: <b>{mon['stats']['spe']}</b>)\n\n"
         f"• <b>Lv.100:</b> {t100['neutral_0']} (0 EV) / {t100['neutral_252']} (252) / "
-        f"{t100['pos_252']} (+Spe) / Scarf {t100['scarf_pos']}\n"
+        f"{t100['pos_252']} (+Spe)\n"
         f"• <b>Lv.50:</b> {t50['neutral_0']} (0 EV) / {t50['neutral_252']} (252) / "
-        f"{t50['pos_252']} (+Spe) / Scarf {t50['scarf_pos']}"
+        f"{t50['pos_252']} (+Spe)"
     )
 
 
@@ -575,8 +575,8 @@ async def cmd_speed(message: Message) -> None:
         t50 = speed_tiers(m1["stats"]["spe"], 50)
         await message.answer(
             f"⚡ <b>{html.escape(m1['name'])} Speed Tiers</b> (Base: <b>{m1['stats']['spe']}</b>)\n\n"
-            f"<b>Lv. 100:</b> 0 EV: {t100['neutral_0']} · Max Neutral: {t100['neutral_252']} · Max+: {t100['pos_252']} · Scarf+: {t100['scarf_pos']}\n"
-            f"<b>Lv. 50:</b> 0 EV: {t50['neutral_0']} · Max Neutral: {t50['neutral_252']} · Max+: {t50['pos_252']} · Scarf+: {t50['scarf_pos']}"
+            f"<b>Lv. 100:</b> 0 EV: {t100['neutral_0']} · Max Neutral: {t100['neutral_252']} · Max+: {t100['pos_252']}\n"
+            f"<b>Lv. 50:</b> 0 EV: {t50['neutral_0']} · Max Neutral: {t50['neutral_252']} · Max+: {t50['pos_252']}"
         )
         return
 
