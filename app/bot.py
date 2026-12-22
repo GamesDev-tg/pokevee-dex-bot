@@ -985,17 +985,28 @@ async def cmd_synced(message: Message, bot: Bot) -> None:
 
 @dp.message(Command("pin"))
 async def cmd_pin(message: Message, bot: Bot) -> None:
-    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+    if not message.from_user:
         return
     if not message.reply_to_message:
-        await message.answer("Reply to a battle message with <code>/pin</code> to pin it silently.")
+        await message.answer("Reply to a started battle message with <code>/pin</code> to pin it silently.")
         return
     text = message.reply_to_message.text or ""
     parsed = parse_pokevee_message(text)
     if parsed.state == "challenge":
         await message.answer("Skipped: that's an unaccepted challenge lobby message, not a started battle.")
         return
+    is_admin = db.is_bot_admin(message.from_user.id)
+    if not is_admin and parsed.state != "battle_start":
+        await message.answer("Members can only use <code>/pin</code> on a started @Pokeveebot battle message.")
+        return
     try:
+        active = db.get_active_pin(message.chat.id)
+        if active and active["message_id"] != message.reply_to_message.message_id:
+            try:
+                await bot.unpin_chat_message(chat_id=message.chat.id, message_id=active["message_id"])
+            except Exception:
+                pass
+            db.clear_active_pin(message.chat.id)
         await bot.pin_chat_message(
             chat_id=message.chat.id,
             message_id=message.reply_to_message.message_id,
@@ -1003,10 +1014,10 @@ async def cmd_pin(message: Message, bot: Bot) -> None:
         )
         db.set_active_pin(message.chat.id, message.reply_to_message.message_id)
         kb = InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="✅ End & Unpin Battle", callback_data=f"unpin:{message.chat.id}")]]
+            inline_keyboard=[[InlineKeyboardButton(text="End & Unpin Battle", callback_data=f"unpin:{message.chat.id}")]]
         )
-        await message.answer("📌 Battle message pinned silently.", reply_markup=kb)
-        await send_log(bot, f"📌 Battle pinned manually in <code>{message.chat.id}</code>.")
+        await message.answer("Battle message pinned silently.", reply_markup=kb)
+        await send_log(bot, f"Battle pinned in <code>{message.chat.id}</code> by {html.escape(message.from_user.full_name)}.")
     except Exception as exc:
         await message.answer(f"Could not pin (make sure I have Pin Messages permission): {html.escape(str(exc))}")
 
