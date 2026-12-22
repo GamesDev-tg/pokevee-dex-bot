@@ -408,7 +408,7 @@ def admin_help_text() -> str:
 
 
 def help_buttons(user_id: int | None, is_admin_view: bool = False) -> InlineKeyboardMarkup:
-    is_privileged = bool(user_id and db.is_owner_or_admin(user_id))
+    is_privileged = bool(user_id and db.is_bot_admin(user_id))
     rows = []
     if is_admin_view:
         rows.append([InlineKeyboardButton(text="📖 Public Help", callback_data="help:public")])
@@ -453,7 +453,7 @@ async def cmd_help(message: Message) -> None:
 @dp.message(Command("adminhelp"))
 async def cmd_adminhelp(message: Message) -> None:
     uid = message.from_user.id if message.from_user else None
-    if not uid or not db.is_owner_or_admin(uid):
+    if not uid or not db.is_bot_admin(uid):
         await message.answer("⛔ This command is for Bot Admins and the Owner only.")
         return
     await message.answer(
@@ -475,7 +475,7 @@ async def cb_help_public(callback: CallbackQuery) -> None:
 @dp.callback_query(F.data == "help:admin")
 async def cb_help_admin(callback: CallbackQuery) -> None:
     uid = callback.from_user.id if callback.from_user else None
-    if not uid or not db.is_owner_or_admin(uid):
+    if not uid or not db.is_bot_admin(uid):
         await callback.answer("⛔ Admins only.", show_alert=True)
         return
     await callback.message.answer(
