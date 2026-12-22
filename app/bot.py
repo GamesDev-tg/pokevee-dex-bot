@@ -282,10 +282,9 @@ def parse_chat_id_arg(message: Message) -> int:
 
 
 # ---- Public Commands ----
-@dp.message(Command("start"))
-async def cmd_start(message: Message) -> None:
-    await message.answer(
-        f"⚡ <b>Welcome to Pokévee Dex (@{html.escape(settings.bot_username)})</b>\n"
+def public_help_text() -> str:
+    return (
+        f"📖 <b>Pokévee Dex (@{html.escape(settings.bot_username)}) — Help</b>\n"
         f"Your <b>@{html.escape(settings.pokevee_bot_username)}</b> EV, counter &amp; battle companion.\n\n"
         "<b>Public Commands:</b>\n"
         "• <code>/build Charizard</code> — 6 base stats, EV spread &amp; Nature\n"
@@ -294,8 +293,98 @@ async def cmd_start(message: Message) -> None:
         "• <code>/speed Charizard Garchomp</code> — Speed tier comparison\n"
         "• <code>/rankings</code> — Battle leaderboard from synced matches\n"
         "• <code>/gstatus</code> — Active token giveaway &amp; Join button\n"
+        "• <code>/help</code> — Show this help menu\n"
         f"• <b>Inline:</b> Type <code>@{html.escape(settings.bot_username)} garchomp</code> in any chat!"
     )
+
+
+def admin_help_text() -> str:
+    return (
+        "🛡️ <b>Pokévee Dex — Admin Help</b>\n\n"
+        "<b>Admin Commands (Owner + Promoted Admins):</b>\n"
+        "• <code>/sync</code> — Sync today's @Pokeveebot messages (or reply to one)\n"
+        "• <code>/synced</code> — Sync all @Pokeveebot messages from this group\n"
+        "• <code>/pin</code> / <code>/end</code> — Silently pin / unpin active battle message\n"
+        "• <code>/giveaway &lt;tokens&gt; &lt;pearls_each&gt;</code> — Start a 3-winner giveaway\n"
+        "• <code>/settokens &lt;amount&gt;</code> / <code>/addtokens &lt;+n|-n&gt;</code> — Adjust total tokens\n"
+        "• <code>/setprice &lt;pearls_each&gt;</code> — Adjust pearls per token\n"
+        "• <code>/draw</code> / <code>/cancelgiveaway</code> — Pick 3 winners (50/30/20%) or cancel\n\n"
+        "<b>Owner Only:</b>\n"
+        "• <code>/setlogs [chat_id]</code> / <code>/clearlogs</code> — Auto Logs group\n"
+        "• <code>/setbackup [chat_id]</code> / <code>/clearbackup</code> — Daily Backup group\n"
+        "• <code>/backupnow</code> — Trigger immediate backup\n"
+        "• <code>/addadmin &lt;id|reply&gt;</code> / <code>/removeadmin &lt;id|reply&gt;</code> / <code>/admins</code>\n"
+        "• <code>/export</code> — Export JSON + CSV + SQLite backup in DM"
+    )
+
+
+def help_buttons(user_id: int | None, is_admin_view: bool = False) -> InlineKeyboardMarkup:
+    is_privileged = bool(user_id and db.is_owner_or_admin(user_id))
+    rows = []
+    if is_admin_view:
+        rows.append([InlineKeyboardButton(text="📖 Public Help", callback_data="help:public")])
+    else:
+        btn_row = [InlineKeyboardButton(text="📖 Help", callback_data="help:public")]
+        if is_privileged:
+            btn_row.append(InlineKeyboardButton(text="🛡️ Admin Help", callback_data="help:admin"))
+        rows.append(btn_row)
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@dp.message(Command("start"))
+async def cmd_start(message: Message) -> None:
+    uid = message.from_user.id if message.from_user else None
+    await message.answer(
+        f"⚡ <b>Welcome to Pokévee Dex (@{html.escape(settings.bot_username)})</b>\n"
+        f"Your <b>@{html.escape(settings.pokevee_bot_username)}</b> EV, counter &amp; battle companion.\n\n"
+        "Tap <b>Help</b> below or send <code>/help</code> to see all commands.\n"
+        f"Inline: <code>@{html.escape(settings.bot_username)} garchomp</code>",
+        reply_markup=help_buttons(uid, is_admin_view=False),
+    )
+
+
+@dp.message(Command("help"))
+async def cmd_help(message: Message) -> None:
+    uid = message.from_user.id if message.from_user else None
+    await message.answer(
+        public_help_text(),
+        reply_markup=help_buttons(uid, is_admin_view=False),
+    )
+
+
+@dp.message(Command("adminhelp"))
+async def cmd_adminhelp(message: Message) -> None:
+    uid = message.from_user.id if message.from_user else None
+    if not uid or not db.is_owner_or_admin(uid):
+        await message.answer("⛔ This command is for Bot Admins and the Owner only.")
+        return
+    await message.answer(
+        admin_help_text(),
+        reply_markup=help_buttons(uid, is_admin_view=True),
+    )
+
+
+@dp.callback_query(F.data == "help:public")
+async def cb_help_public(callback: CallbackQuery) -> None:
+    uid = callback.from_user.id if callback.from_user else None
+    await callback.message.answer(
+        public_help_text(),
+        reply_markup=help_buttons(uid, is_admin_view=False),
+    )
+    await callback.answer()
+
+
+@dp.callback_query(F.data == "help:admin")
+async def cb_help_admin(callback: CallbackQuery) -> None:
+    uid = callback.from_user.id if callback.from_user else None
+    if not uid or not db.is_owner_or_admin(uid):
+        await callback.answer("⛔ Admins only.", show_alert=True)
+        return
+    await callback.message.answer(
+        admin_help_text(),
+        reply_markup=help_buttons(uid, is_admin_view=True),
+    )
+    await callback.answer()
 
 
 @dp.message(Command("build"))
