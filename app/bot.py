@@ -983,12 +983,36 @@ async def cmd_synced(message: Message, bot: Bot) -> None:
     await send_log(bot, f"/synced run in <code>{message.chat.id}</code> ({stats['messages']} total msgs).")
 
 
-@dp.message(Command("pin"))
-async def cmd_pin(message: Message, bot: Bot) -> None:
+def parse_tpin_minutes(text: str) -> int:
+    parts = (text or "").split()
+    if len(parts) >= 2:
+        raw = parts[1].strip().lower().rstrip("m")
+        if raw.isdigit():
+            return max(1, min(20, int(raw)))
+    return max(1, min(20, settings.pin_timeout_minutes or 20))
+
+
+async def auto_unpin_after(bot: Bot, chat_id: int, message_id: int, minutes: int) -> None:
+    await asyncio.sleep(minutes * 60)
+    active = db.get_active_pin(chat_id)
+    if not active or active["message_id"] != message_id:
+        return
+    try:
+        await bot.unpin_chat_message(chat_id=chat_id, message_id=message_id)
+    except Exception as exc:
+        logging.warning("Timed unpin error in %s: %s", chat_id, exc)
+    db.clear_active_pin(chat_id)
+    await send_log(bot, f"Auto-unpinned battle in <code>{chat_id}</code> after {minutes}m.")
+
+
+@dp.message(Command("tpin"))
+async def cmd_tpin(message: Message, bot: Bot) -> None:
     if not message.from_user:
         return
     if not message.reply_to_message:
-        await message.answer("Reply to a started battle message with <code>/pin</code> to pin it silently.")
+        await message.answer(
+            "Reply to a started battle message with <code>/tpin</code> or <code>/tpin 5m</code> (1–20 minutes)."
+        )
         return
     text = message.reply_to_message.text or ""
     parsed = parse_pokevee_message(text)
@@ -997,11 +1021,13 @@ async def cmd_pin(message: Message, bot: Bot) -> None:
         return
     is_admin = db.is_bot_admin(message.from_user.id)
     if not is_admin and parsed.state != "battle_start":
-        await message.answer("Members can only use <code>/pin</code> on a started @Pokeveebot battle message.")
+        await message.answer("Members can only use <code>/tpin</code> on a started @Pokeveebot battle message.")
         return
+    minutes = parse_tpin_minutes(message.text or "")
+    target_msg_id = message.reply_to_message.message_id
     try:
         active = db.get_active_pin(message.chat.id)
-        if active and active["message_id"] != message.reply_to_message.message_id:
+        if active and active["message_id"] != target_msg_id:
             try:
                 await bot.unpin_chat_message(chat_id=message.chat.id, message_id=active["message_id"])
             except Exception:
@@ -1009,17 +1035,59 @@ async def cmd_pin(message: Message, bot: Bot) -> None:
             db.clear_active_pin(message.chat.id)
         await bot.pin_chat_message(
             chat_id=message.chat.id,
-            message_id=message.reply_to_message.message_id,
+            message_id=target_msg_id,
             disable_notification=True,
         )
-        db.set_active_pin(message.chat.id, message.reply_to_message.message_id)
+        db.set_active_pin(message.chat.id, target_msg_id)
+        asyncio.create_task(auto_unpin_after(bot, message.chat.id, target_msg_id, minutes))
         kb = InlineKeyboardMarkup(
-            inline_keyboard=[[InlineKeyboardButton(text="End & Unpin Battle", callback_data=f"unpin:{message.chat.id}")]]
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="5m", callback_data=f"tpint:{target_msg_id}:5"),
+                    InlineKeyboardButton(text="10m", callback_data=f"tpint:{target_msg_id}:10"),
+                    InlineKeyboardButton(text="15m", callback_data=f"tpint:{target_msg_id}:15"),
+                    InlineKeyboardButton(text="20m", callback_data=f"tpint:{target_msg_id}:20"),
+                ],
+                [InlineKeyboardButton(text="End & Unpin Battle", callback_data=f"unpin:{message.chat.id}")],
+            ]
         )
-        await message.answer("Battle message pinned silently.", reply_markup=kb)
-        await send_log(bot, f"Battle pinned in <code>{message.chat.id}</code> by {html.escape(message.from_user.full_name)}.")
+        await message.answer(
+            f"Battle message pinned silently for <b>{minutes} min</b> (auto-unpins automatically).",
+            reply_markup=kb,
+        )
+        await send_log(
+            bot,
+            f"Battle /tpin ({minutes}m) in <code>{message.chat.id}</code> by {html.escape(message.from_user.full_name)}.",
+        )
     except Exception as exc:
         await message.answer(f"Could not pin (make sure I have Pin Messages permission): {html.escape(str(exc))}")
+
+
+@dp.callback_query(F.data.startswith("tpint:"))
+async def cb_tpin_timer(callback: CallbackQuery, bot: Bot) -> None:
+    if not callback.message:
+        return
+    parts = callback.data.split(":")
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        await callback.answer("Invalid timer.", show_alert=True)
+        return
+    target_msg_id = int(parts[1])
+    minutes = max(1, min(20, int(parts[2])))
+    chat_id = callback.message.chat.id
+    active = db.get_active_pin(chat_id)
+    if not active or active["message_id"] != target_msg_id:
+        await callback.answer("This battle is no longer pinned.", show_alert=True)
+        return
+    db.set_active_pin(chat_id, target_msg_id)
+    asyncio.create_task(auto_unpin_after(bot, chat_id, target_msg_id, minutes))
+    await callback.answer(f"Timer updated to {minutes}m!")
+    try:
+        await callback.message.edit_text(
+            f"Battle message pinned silently for <b>{minutes} min</b> (auto-unpins automatically).",
+            reply_markup=callback.message.reply_markup,
+        )
+    except Exception:
+        pass
 
 
 @dp.message(Command("unpin"))
