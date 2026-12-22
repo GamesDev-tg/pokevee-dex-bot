@@ -391,8 +391,16 @@ def help_buttons(user_id: int | None, is_admin_view: bool = False) -> InlineKeyb
 
 
 @dp.message(Command("start"))
-async def cmd_start(message: Message) -> None:
-    uid = message.from_user.id if message.from_user else None
+async def cmd_start(message: Message, bot: Bot) -> None:
+    user = message.from_user
+    uid = user.id if user else None
+    if user:
+        uname = f"@{user.username}" if user.username else "no username"
+        await send_log(
+            bot,
+            f"👤 <b>/start</b> by {html.escape(user.full_name)} ({html.escape(uname)}, <code>{user.id}</code>) "
+            f"in <code>{message.chat.id}</code>",
+        )
     await message.answer(
         f"⚡ <b>Welcome to Pokévee Dex (@{html.escape(settings.bot_username)})</b>\n"
         f"Your <b>@{html.escape(settings.pokevee_bot_username)}</b> EV, counter &amp; battle companion.\n\n"
@@ -447,7 +455,7 @@ async def cb_help_admin(callback: CallbackQuery) -> None:
 
 
 @dp.message(Command("build"))
-async def cmd_build(message: Message) -> None:
+async def cmd_build(message: Message, bot: Bot) -> None:
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2:
         await message.answer("Usage: <code>/build Charizard</code>")
@@ -456,6 +464,12 @@ async def cmd_build(message: Message) -> None:
     if not mon:
         await message.answer(f"Could not find <b>{html.escape(parts[1])}</b>. Check the spelling and try again.")
         return
+    if message.from_user:
+        await send_log(
+            bot,
+            f"📊 <b>/build</b> {html.escape(mon['name'])} by {html.escape(message.from_user.full_name)} "
+            f"(<code>{message.from_user.id}</code>)",
+        )
     await send_pokemon_card(message, mon, render_build_card(mon), build_buttons(mon["name"]))
 
 
