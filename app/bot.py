@@ -221,7 +221,7 @@ def render_speed_card(mon: dict) -> str:
 def render_ev_builds_card(mon: dict) -> str:
     variants = derive_ev_variants(mon)
     lines = [
-        f"🧪 <b>{html.escape(mon['name'])} — EV &amp; Nature Builds</b>",
+        f"<b>{html.escape(mon['name'])} — EV &amp; Nature Builds</b>",
         f"{format_types(mon['types'])} · <b>BST:</b> {sum(mon['stats'].values())}\n",
     ]
     for i, v in enumerate(variants, 1):
@@ -238,9 +238,9 @@ def ev_buttons(name: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="📊 EV Build", callback_data=f"bld:{key}"),
-                InlineKeyboardButton(text="⚔️ Counters", callback_data=f"ctr:{key}"),
-                InlineKeyboardButton(text="⚡ Speed Tiers", callback_data=f"spd:{key}"),
+                InlineKeyboardButton(text="EV Build", callback_data=f"bld:{key}"),
+                InlineKeyboardButton(text="Counters", callback_data=f"ctr:{key}"),
+                InlineKeyboardButton(text="Speed Tiers", callback_data=f"spd:{key}"),
             ]
         ]
     )
@@ -251,11 +251,11 @@ def build_buttons(name: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="⚔️ Counters", callback_data=f"ctr:{key}"),
-                InlineKeyboardButton(text="⚡ Speed Tiers", callback_data=f"spd:{key}"),
+                InlineKeyboardButton(text="Counters", callback_data=f"ctr:{key}"),
+                InlineKeyboardButton(text="Speed Tiers", callback_data=f"spd:{key}"),
             ],
             [
-                InlineKeyboardButton(text="🧪 More EV / Nature Builds", callback_data=f"evs:{key}"),
+                InlineKeyboardButton(text="More EV / Nature Builds", callback_data=f"evs:{key}"),
             ],
         ]
     )
