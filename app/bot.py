@@ -1022,6 +1022,23 @@ async def cmd_pin(message: Message, bot: Bot) -> None:
         await message.answer(f"Could not pin (make sure I have Pin Messages permission): {html.escape(str(exc))}")
 
 
+@dp.message(Command("unpin"))
+async def cmd_unpin(message: Message, bot: Bot) -> None:
+    if not message.from_user:
+        return
+    active = db.get_active_pin(message.chat.id)
+    if not active:
+        await message.answer("No active pinned battle found for this chat.")
+        return
+    try:
+        await bot.unpin_chat_message(chat_id=message.chat.id, message_id=active["message_id"])
+    except Exception as exc:
+        logging.warning("Unpin error: %s", exc)
+    db.clear_active_pin(message.chat.id)
+    await message.answer("Active battle message unpinned.")
+    await send_log(bot, f"Battle unpinned in <code>{message.chat.id}</code> by {html.escape(message.from_user.full_name)}.")
+
+
 @dp.message(Command("end"))
 async def cmd_end(message: Message, bot: Bot) -> None:
     if not message.from_user or not db.is_bot_admin(message.from_user.id):
