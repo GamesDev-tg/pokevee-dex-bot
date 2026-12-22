@@ -35,19 +35,194 @@ def split_prize_pool(total_tokens: int, winner_count: int) -> list[int]:
     return [first, second, third]
 
 
+class _PgRow(dict):
+    """Allows both dict['col'] and row[0] positional access like sqlite3.Row."""
+
+    def __getitem__(self, key):
+        if isinstance(key, int):
+            return list(self.values())[key]
+        return super().__getitem__(key)
+
+
+class _PgCursor:
+    def __init__(self, cur) -> None:
+        self._cur = cur
+
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
+    def fetchone(self):
+        row = self._cur.fetchone()
+        return _PgRow(row) if isinstance(row, dict) else row
+
+    def fetchall(self):
+        rows = self._cur.fetchall()
+        return [_PgRow(r) if isinstance(r, dict) else r for r in rows]
+
+
+class _PgConn:
+    def __init__(self, raw_conn) -> None:
+        self._conn = raw_conn
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if exc_type:
+            self._conn.rollback()
+        self._conn.close()
+
+    def _translate(self, sql: str) -> str:
+        s = sql.replace("?", "%s")
+        # Translate SQLite INSERT OR REPLACE for the 3 simple tables
+        if "INSERT OR REPLACE INTO bot_settings" in s:
+            s = (
+                "INSERT INTO bot_settings (key, value, updated_at) VALUES (%s, %s, %s) "
+                "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = EXCLUDED.updated_at"
+            )
+        elif "INSERT OR REPLACE INTO bot_admins" in s:
+            s = (
+                "INSERT INTO bot_admins (user_id, added_by, added_at) VALUES (%s, %s, %s) "
+                "ON CONFLICT (user_id) DO UPDATE SET added_by = EXCLUDED.added_by, added_at = EXCLUDED.added_at"
+            )
+        elif "INSERT OR REPLACE INTO active_pins" in s:
+            s = (
+                "INSERT INTO active_pins (chat_id, message_id, pinned_at) VALUES (%s, %s, %s) "
+                "ON CONFLICT (chat_id) DO UPDATE SET message_id = EXCLUDED.message_id, pinned_at = EXCLUDED.pinned_at"
+            )
+        return s
+
+    def execute(self, sql: str, params=()):
+        cur = self._conn.cursor()
+        cur.execute(self._translate(sql), params)
+        return _PgCursor(cur)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+
 class Database:
     def __init__(self, path: str | None = None) -> None:
+        db_url = (settings.database_url or "").strip()
+        self.use_postgres = db_url.startswith("postgres://") or db_url.startswith("postgresql://")
+        self.database_url = db_url if self.use_postgres else None
         self.path = path or settings.sqlite_path
-        if self.path != ":memory:":
+        if not self.use_postgres and self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 
-    def _conn(self) -> sqlite3.Connection:
+    def _conn(self):
+        if self.use_postgres:
+            import psycopg
+            from psycopg.rows import dict_row
+
+            raw = psycopg.connect(self.database_url, row_factory=dict_row)
+            return _PgConn(raw)
         conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
         return conn
 
     def _init_schema(self) -> None:
+        if self.use_postgres:
+            stmts = [
+                """CREATE TABLE IF NOT EXISTS bot_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS bot_admins (
+                    user_id BIGINT PRIMARY KEY,
+                    added_by BIGINT NOT NULL,
+                    added_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS pokemon_cache (
+                    name_key TEXT PRIMARY KEY,
+                    dex INTEGER,
+                    name TEXT NOT NULL,
+                    types_json TEXT NOT NULL,
+                    stats_json TEXT NOT NULL,
+                    ev_spread TEXT NOT NULL,
+                    nature TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    moveset_json TEXT NOT NULL DEFAULT '[]',
+                    aliases_json TEXT NOT NULL DEFAULT '[]',
+                    source TEXT NOT NULL DEFAULT 'seed'
+                )""",
+                """CREATE TABLE IF NOT EXISTS pokevee_messages (
+                    id SERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    msg_id BIGINT,
+                    msg_date TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    raw_text TEXT NOT NULL,
+                    synced INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS synced_moves (
+                    name_key TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    move_type TEXT NOT NULL,
+                    power INTEGER,
+                    accuracy INTEGER,
+                    seen_count INTEGER DEFAULT 1,
+                    updated_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS battle_logs (
+                    id SERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    winner TEXT NOT NULL,
+                    loser TEXT NOT NULL,
+                    prize INTEGER DEFAULT 0,
+                    msg_date TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS active_pins (
+                    chat_id BIGINT PRIMARY KEY,
+                    message_id BIGINT NOT NULL,
+                    pinned_at TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS giveaways (
+                    id SERIAL PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
+                    created_by BIGINT NOT NULL,
+                    total_tokens INTEGER NOT NULL,
+                    pearls_each INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT NOT NULL,
+                    closed_at TEXT
+                )""",
+                """CREATE TABLE IF NOT EXISTS giveaway_entries (
+                    giveaway_id INTEGER NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    username TEXT,
+                    full_name TEXT NOT NULL,
+                    joined_at TEXT NOT NULL,
+                    PRIMARY KEY (giveaway_id, user_id)
+                )""",
+                """CREATE TABLE IF NOT EXISTS lottery_tickets (
+                    giveaway_id INTEGER NOT NULL,
+                    ticket_no INTEGER NOT NULL,
+                    user_id BIGINT NOT NULL,
+                    username TEXT,
+                    full_name TEXT NOT NULL,
+                    assigned_by BIGINT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (giveaway_id, ticket_no)
+                )""",
+                """CREATE TABLE IF NOT EXISTS event_fund_ledger (
+                    id SERIAL PRIMARY KEY,
+                    giveaway_id INTEGER,
+                    amount INTEGER NOT NULL,
+                    note TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )""",
+            ]
+            with self._conn() as conn:
+                for stmt in stmts:
+                    conn.execute(stmt)
+                conn.commit()
+            return
         with self._conn() as conn:
             conn.executescript(
                 """
