@@ -172,6 +172,52 @@ def giveaway_keyboard(gid: int) -> InlineKeyboardMarkup:
     )
 
 
+def pokemon_artwork_url(mon: dict) -> str | None:
+    dex_num = mon.get("dex")
+    if isinstance(dex_num, int) and dex_num > 0:
+        return f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/{dex_num}.png"
+    return None
+
+
+async def send_pokemon_card(message: Message, mon: dict, text: str, reply_markup: InlineKeyboardMarkup) -> None:
+    url = pokemon_artwork_url(mon)
+    if url and len(text) <= 1024:
+        try:
+            await message.answer_photo(photo=url, caption=text, reply_markup=reply_markup)
+            return
+        except Exception as exc:
+            logging.warning("Photo send failed for %s: %s", mon.get("name"), exc)
+    await message.answer(text, reply_markup=reply_markup)
+
+
+async def edit_pokemon_card(callback: CallbackQuery, mon: dict, text: str, reply_markup: InlineKeyboardMarkup) -> None:
+    msg = callback.message
+    if not msg:
+        return
+    try:
+        if msg.photo and len(text) <= 1024:
+            await msg.edit_caption(caption=text, reply_markup=reply_markup)
+            return
+        if not msg.photo:
+            await msg.edit_text(text=text, reply_markup=reply_markup)
+            return
+    except Exception:
+        pass
+    await send_pokemon_card(msg, mon, text, reply_markup)
+
+
+def render_speed_card(mon: dict) -> str:
+    t100 = speed_tiers(mon["stats"]["spe"], 100)
+    t50 = speed_tiers(mon["stats"]["spe"], 50)
+    return (
+        f"⚡ <b>{html.escape(mon['name'])} Speed Tiers</b> (Base: <b>{mon['stats']['spe']}</b>)\n\n"
+        f"• <b>Lv.100:</b> {t100['neutral_0']} (0 EV) / {t100['neutral_252']} (252) / "
+        f"{t100['pos_252']} (+Spe) / Scarf {t100['scarf_pos']}\n"
+        f"• <b>Lv.50:</b> {t50['neutral_0']} (0 EV) / {t50['neutral_252']} (252) / "
+        f"{t50['pos_252']} (+Spe) / Scarf {t50['scarf_pos']}"
+    )
+
+
 def build_buttons(name: str) -> InlineKeyboardMarkup:
     key = name.lower().replace(" ", "_")
     return InlineKeyboardMarkup(
@@ -191,6 +237,18 @@ def counter_buttons(name: str) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(text="📊 EV Build", callback_data=f"bld:{key}"),
                 InlineKeyboardButton(text="⚡ Speed Tiers", callback_data=f"spd:{key}"),
+            ]
+        ]
+    )
+
+
+def speed_buttons(name: str) -> InlineKeyboardMarkup:
+    key = name.lower().replace(" ", "_")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📊 EV Build", callback_data=f"bld:{key}"),
+                InlineKeyboardButton(text="⚔️ Counters", callback_data=f"ctr:{key}"),
             ]
         ]
     )
@@ -398,7 +456,7 @@ async def cmd_build(message: Message) -> None:
     if not mon:
         await message.answer(f"Could not find <b>{html.escape(parts[1])}</b>. Check the spelling and try again.")
         return
-    await message.answer(render_build_card(mon), reply_markup=build_buttons(mon["name"]))
+    await send_pokemon_card(message, mon, render_build_card(mon), build_buttons(mon["name"]))
 
 
 @dp.message(Command("counter"))
@@ -411,7 +469,7 @@ async def cmd_counter(message: Message) -> None:
     if not mon:
         await message.answer(f"Could not find <b>{html.escape(parts[1])}</b>. Check the spelling and try again.")
         return
-    await message.answer(render_counter_card(mon), reply_markup=counter_buttons(mon["name"]))
+    await send_pokemon_card(message, mon, render_counter_card(mon), counter_buttons(mon["name"]))
 
 
 @dp.message(Command("type"))
@@ -941,7 +999,7 @@ async def cb_counter(callback: CallbackQuery) -> None:
     name = callback.data.split(":", 1)[1].replace("_", " ")
     mon = await dex.get_pokemon(name)
     if mon:
-        await callback.message.answer(render_counter_card(mon), reply_markup=counter_buttons(mon["name"]))
+        await edit_pokemon_card(callback, mon, render_counter_card(mon), counter_buttons(mon["name"]))
     await callback.answer()
 
 
@@ -950,7 +1008,7 @@ async def cb_build(callback: CallbackQuery) -> None:
     name = callback.data.split(":", 1)[1].replace("_", " ")
     mon = await dex.get_pokemon(name)
     if mon:
-        await callback.message.answer(render_build_card(mon), reply_markup=build_buttons(mon["name"]))
+        await edit_pokemon_card(callback, mon, render_build_card(mon), build_buttons(mon["name"]))
     await callback.answer()
 
 
@@ -959,13 +1017,7 @@ async def cb_speed(callback: CallbackQuery) -> None:
     name = callback.data.split(":", 1)[1].replace("_", " ")
     mon = await dex.get_pokemon(name)
     if mon:
-        t100 = speed_tiers(mon["stats"]["spe"], 100)
-        t50 = speed_tiers(mon["stats"]["spe"], 50)
-        await callback.message.answer(
-            f"⚡ <b>{html.escape(mon['name'])} Speed Tiers</b> (Base: <b>{mon['stats']['spe']}</b>)\n"
-            f"• Lv.100: {t100['neutral_0']} / {t100['neutral_252']} / {t100['pos_252']} / Scarf {t100['scarf_pos']}\n"
-            f"• Lv.50: {t50['neutral_0']} / {t50['neutral_252']} / {t50['pos_252']} / Scarf {t50['scarf_pos']}"
-        )
+        await edit_pokemon_card(callback, mon, render_speed_card(mon), speed_buttons(mon["name"]))
     await callback.answer()
 
 
