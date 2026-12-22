@@ -328,6 +328,7 @@ def help_buttons(user_id: int | None, is_admin_view: bool = False) -> InlineKeyb
         if is_privileged:
             btn_row.append(InlineKeyboardButton(text="🛡️ Admin Help", callback_data="help:admin"))
         rows.append(btn_row)
+    rows.append([InlineKeyboardButton(text="💬 Support Group", url="https://t.me/pokeveedex")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
