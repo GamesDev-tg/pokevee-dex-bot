@@ -1,0 +1,521 @@
+import csv
+import json
+import random
+import shutil
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from app.config import settings
+
+
+def today_iso() -> str:
+    tz = ZoneInfo(settings.timezone)
+    return datetime.now(tz).strftime("%Y-%m-%d")
+
+
+def now_iso() -> str:
+    tz = ZoneInfo(settings.timezone)
+    return datetime.now(tz).isoformat()
+
+
+def split_prize_pool(total_tokens: int, winner_count: int) -> list[int]:
+    """Split total_tokens across 1-3 winners cleanly with zero rounding loss."""
+    if winner_count <= 0:
+        return []
+    if winner_count == 1:
+        return [total_tokens]
+    if winner_count == 2:
+        first = (total_tokens * 60) // 100
+        return [first, total_tokens - first]
+    first = (total_tokens * 50) // 100
+    second = (total_tokens * 30) // 100
+    third = total_tokens - first - second
+    return [first, second, third]
+
+
+class Database:
+    def __init__(self, path: str | None = None) -> None:
+        self.path = path or settings.sqlite_path
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._conn() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS bot_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS bot_admins (
+                    user_id INTEGER PRIMARY KEY,
+                    added_by INTEGER NOT NULL,
+                    added_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS pokemon_cache (
+                    name_key TEXT PRIMARY KEY,
+                    dex INTEGER,
+                    name TEXT NOT NULL,
+                    types_json TEXT NOT NULL,
+                    stats_json TEXT NOT NULL,
+                    ev_spread TEXT NOT NULL,
+                    nature TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    moveset_json TEXT NOT NULL DEFAULT '[]',
+                    aliases_json TEXT NOT NULL DEFAULT '[]',
+                    source TEXT NOT NULL DEFAULT 'seed'
+                );
+
+                CREATE TABLE IF NOT EXISTS pokevee_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    msg_id INTEGER,
+                    msg_date TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    raw_text TEXT NOT NULL,
+                    synced INTEGER DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS synced_moves (
+                    name_key TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    move_type TEXT NOT NULL,
+                    power INTEGER,
+                    accuracy INTEGER,
+                    seen_count INTEGER DEFAULT 1,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS battle_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    winner TEXT NOT NULL,
+                    loser TEXT NOT NULL,
+                    prize INTEGER DEFAULT 0,
+                    msg_date TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS active_pins (
+                    chat_id INTEGER PRIMARY KEY,
+                    message_id INTEGER NOT NULL,
+                    pinned_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS giveaways (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    created_by INTEGER NOT NULL,
+                    total_tokens INTEGER NOT NULL,
+                    pearls_each INTEGER NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'active',
+                    created_at TEXT NOT NULL,
+                    closed_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS giveaway_entries (
+                    giveaway_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    username TEXT,
+                    full_name TEXT NOT NULL,
+                    joined_at TEXT NOT NULL,
+                    PRIMARY KEY (giveaway_id, user_id)
+                );
+                """
+            )
+            conn.commit()
+
+    # ---- Key/Value Settings (logs group, backup group, last backup date) ----
+    def get_setting(self, key: str) -> str | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT value FROM bot_settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO bot_settings (key, value, updated_at) VALUES (?, ?, ?)",
+                (key, str(value), now_iso()),
+            )
+            conn.commit()
+
+    def delete_setting(self, key: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM bot_settings WHERE key = ?", (key,))
+            conn.commit()
+
+    def get_logs_chat_id(self) -> int | None:
+        val = self.get_setting("logs_chat_id")
+        return int(val) if val and val.lstrip("-").isdigit() else None
+
+    def get_backup_chat_id(self) -> int | None:
+        val = self.get_setting("backup_chat_id")
+        return int(val) if val and val.lstrip("-").isdigit() else None
+
+    # ---- Strict Bot Admin Permissions ----
+    def is_owner(self, user_id: int) -> bool:
+        return user_id == settings.owner_telegram_id
+
+    def is_bot_admin(self, user_id: int) -> bool:
+        if self.is_owner(user_id):
+            return True
+        with self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM bot_admins WHERE user_id = ?", (user_id,)).fetchone()
+        return row is not None
+
+    def add_admin(self, user_id: int, added_by: int) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO bot_admins (user_id, added_by, added_at) VALUES (?, ?, ?)",
+                (user_id, added_by, now_iso()),
+            )
+            conn.commit()
+
+    def remove_admin(self, user_id: int) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute("DELETE FROM bot_admins WHERE user_id = ?", (user_id,))
+            conn.commit()
+            return cur.rowcount > 0
+
+    def list_admins(self) -> list[dict]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT user_id, added_by, added_at FROM bot_admins ORDER BY added_at").fetchall()
+        return [dict(r) for r in rows]
+
+    # ---- Pokémon Cache ----
+    def upsert_pokemon(self, data: dict, source: str = "seed") -> None:
+        key = data["name"].strip().lower()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO pokemon_cache
+                    (name_key, dex, name, types_json, stats_json, ev_spread, nature, role, moveset_json, aliases_json, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(name_key) DO UPDATE SET
+                    dex = excluded.dex,
+                    name = excluded.name,
+                    types_json = excluded.types_json,
+                    stats_json = excluded.stats_json,
+                    ev_spread = excluded.ev_spread,
+                    nature = excluded.nature,
+                    role = excluded.role,
+                    aliases_json = excluded.aliases_json,
+                    source = excluded.source
+                """,
+                (
+                    key,
+                    data.get("dex"),
+                    data["name"],
+                    json.dumps(data["types"]),
+                    json.dumps(data["stats"]),
+                    data["ev_spread"],
+                    data["nature"],
+                    data["role"],
+                    json.dumps(data.get("moveset", [])),
+                    json.dumps(data.get("aliases", [])),
+                    source,
+                ),
+            )
+            conn.commit()
+
+    def load_seed_json(self, seed_path: str | None = None) -> int:
+        p = Path(seed_path or settings.seed_json_path)
+        if not p.exists():
+            return 0
+        items = json.loads(p.read_text(encoding="utf-8"))
+        for item in items:
+            self.upsert_pokemon(item, source="seed")
+        return len(items)
+
+    def get_all_pokemon(self) -> list[dict]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM pokemon_cache ORDER BY dex IS NULL, dex, name").fetchall()
+        return [self._row_to_pokemon(r) for r in rows]
+
+    def _row_to_pokemon(self, row: sqlite3.Row) -> dict:
+        return {
+            "dex": row["dex"],
+            "name": row["name"],
+            "types": json.loads(row["types_json"]),
+            "stats": json.loads(row["stats_json"]),
+            "ev_spread": row["ev_spread"],
+            "nature": row["nature"],
+            "role": row["role"],
+            "moveset": json.loads(row["moveset_json"]),
+            "aliases": json.loads(row["aliases_json"]),
+            "source": row["source"],
+        }
+
+    # ---- Active Battle Pins ----
+    def set_active_pin(self, chat_id: int, message_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO active_pins (chat_id, message_id, pinned_at) VALUES (?, ?, ?)",
+                (chat_id, message_id, now_iso()),
+            )
+            conn.commit()
+
+    def get_active_pin(self, chat_id: int) -> dict | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT chat_id, message_id, pinned_at FROM active_pins WHERE chat_id = ?", (chat_id,)).fetchone()
+        return dict(row) if row else None
+
+    def clear_active_pin(self, chat_id: int) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM active_pins WHERE chat_id = ?", (chat_id,))
+            conn.commit()
+
+    def get_all_active_pins(self) -> list[dict]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT chat_id, message_id, pinned_at FROM active_pins").fetchall()
+        return [dict(r) for r in rows]
+
+    # ---- @Pokeveebot Sync Logs ----
+    def log_pokevee_message(self, chat_id: int, msg_id: int | None, raw_text: str, state: str, msg_date: str | None = None) -> int:
+        mdate = msg_date or today_iso()
+        with self._conn() as conn:
+            cur = conn.execute(
+                "INSERT INTO pokevee_messages (chat_id, msg_id, msg_date, state, raw_text, synced, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)",
+                (chat_id, msg_id, mdate, state, raw_text, now_iso()),
+            )
+            conn.commit()
+            return int(cur.lastrowid)
+
+    def upsert_synced_move(self, name: str, move_type: str, power: int | None, accuracy: int | None) -> None:
+        key = name.strip().lower()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO synced_moves (name_key, name, move_type, power, accuracy, seen_count, updated_at)
+                VALUES (?, ?, ?, ?, ?, 1, ?)
+                ON CONFLICT(name_key) DO UPDATE SET
+                    power = COALESCE(excluded.power, synced_moves.power),
+                    accuracy = COALESCE(excluded.accuracy, synced_moves.accuracy),
+                    seen_count = synced_moves.seen_count + 1,
+                    updated_at = excluded.updated_at
+                """,
+                (key, name, move_type, power, accuracy, now_iso()),
+            )
+            conn.commit()
+
+    def log_battle_result(self, chat_id: int, winner: str, loser: str, prize: int, msg_date: str | None = None) -> None:
+        mdate = msg_date or today_iso()
+        with self._conn() as conn:
+            conn.execute(
+                "INSERT INTO battle_logs (chat_id, winner, loser, prize, msg_date, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (chat_id, winner, loser, prize, mdate, now_iso()),
+            )
+            conn.commit()
+
+    def get_messages_for_sync(self, chat_id: int, only_today: bool) -> list[dict]:
+        with self._conn() as conn:
+            if only_today:
+                rows = conn.execute(
+                    "SELECT * FROM pokevee_messages WHERE chat_id = ? AND msg_date = ? ORDER BY id ASC",
+                    (chat_id, today_iso()),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM pokevee_messages WHERE chat_id = ? ORDER BY id ASC",
+                    (chat_id,),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def mark_messages_synced(self, ids: list[int]) -> None:
+        if not ids:
+            return
+        placeholders = ",".join("?" for _ in ids)
+        with self._conn() as conn:
+            conn.execute(f"UPDATE pokevee_messages SET synced = 1 WHERE id IN ({placeholders})", ids)
+            conn.commit()
+
+    def get_battle_rankings(self, chat_id: int | None = None, limit: int = 10) -> list[dict]:
+        with self._conn() as conn:
+            if chat_id is not None:
+                wins = conn.execute(
+                    "SELECT winner AS player, COUNT(*) AS wins, SUM(prize) AS total_prize FROM battle_logs WHERE chat_id = ? GROUP BY winner",
+                    (chat_id,),
+                ).fetchall()
+                losses = conn.execute(
+                    "SELECT loser AS player, COUNT(*) AS losses FROM battle_logs WHERE chat_id = ? GROUP BY loser",
+                    (chat_id,),
+                ).fetchall()
+            else:
+                wins = conn.execute(
+                    "SELECT winner AS player, COUNT(*) AS wins, SUM(prize) AS total_prize FROM battle_logs GROUP BY winner"
+                ).fetchall()
+                losses = conn.execute(
+                    "SELECT loser AS player, COUNT(*) AS losses FROM battle_logs GROUP BY loser"
+                ).fetchall()
+
+        board: dict[str, dict] = {}
+        for r in wins:
+            board[r["player"]] = {"player": r["player"], "wins": r["wins"], "losses": 0, "prize": r["total_prize"] or 0}
+        for r in losses:
+            entry = board.setdefault(r["player"], {"player": r["player"], "wins": 0, "losses": 0, "prize": 0})
+            entry["losses"] = r["losses"]
+
+        ranked = sorted(board.values(), key=lambda x: (x["wins"], x["prize"], -x["losses"]), reverse=True)
+        return ranked[:limit]
+
+    # ---- Token / Pearls Giveaway (3 Winners) ----
+    def create_giveaway(self, chat_id: int, created_by: int, total_tokens: int, pearls_each: int) -> dict:
+        with self._conn() as conn:
+            # Close any prior active giveaway in the same chat
+            conn.execute(
+                "UPDATE giveaways SET status = 'closed', closed_at = ? WHERE chat_id = ? AND status = 'active'",
+                (now_iso(), chat_id),
+            )
+            cur = conn.execute(
+                "INSERT INTO giveaways (chat_id, created_by, total_tokens, pearls_each, status, created_at) VALUES (?, ?, ?, ?, 'active', ?)",
+                (chat_id, created_by, max(1, total_tokens), max(1, pearls_each), now_iso()),
+            )
+            gid = int(cur.lastrowid)
+            conn.commit()
+        return self.get_giveaway_by_id(gid)
+
+    def get_active_giveaway(self, chat_id: int) -> dict | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM giveaways WHERE chat_id = ? AND status = 'active' ORDER BY id DESC LIMIT 1",
+                (chat_id,),
+            ).fetchone()
+        if not row:
+            return None
+        return self._attach_entry_count(dict(row))
+
+    def get_giveaway_by_id(self, giveaway_id: int) -> dict | None:
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM giveaways WHERE id = ?", (giveaway_id,)).fetchone()
+        if not row:
+            return None
+        return self._attach_entry_count(dict(row))
+
+    def _attach_entry_count(self, g: dict) -> dict:
+        with self._conn() as conn:
+            cnt = conn.execute("SELECT COUNT(*) FROM giveaway_entries WHERE giveaway_id = ?", (g["id"],)).fetchone()[0]
+        g["entries_count"] = cnt
+        g["total_pearls"] = g["total_tokens"] * g["pearls_each"]
+        return g
+
+    def update_giveaway_tokens(self, giveaway_id: int, new_tokens: int) -> dict | None:
+        safe_tokens = max(1, new_tokens)
+        with self._conn() as conn:
+            conn.execute("UPDATE giveaways SET total_tokens = ? WHERE id = ? AND status = 'active'", (safe_tokens, giveaway_id))
+            conn.commit()
+        return self.get_giveaway_by_id(giveaway_id)
+
+    def update_giveaway_price(self, giveaway_id: int, new_pearls_each: int) -> dict | None:
+        safe_price = max(1, new_pearls_each)
+        with self._conn() as conn:
+            conn.execute("UPDATE giveaways SET pearls_each = ? WHERE id = ? AND status = 'active'", (safe_price, giveaway_id))
+            conn.commit()
+        return self.get_giveaway_by_id(giveaway_id)
+
+    def join_giveaway(self, giveaway_id: int, user_id: int, username: str | None, full_name: str) -> tuple[bool, int]:
+        with self._conn() as conn:
+            g = conn.execute("SELECT status FROM giveaways WHERE id = ?", (giveaway_id,)).fetchone()
+            if not g or g["status"] != "active":
+                return False, 0
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO giveaway_entries (giveaway_id, user_id, username, full_name, joined_at) VALUES (?, ?, ?, ?, ?)",
+                (giveaway_id, user_id, username, full_name, now_iso()),
+            )
+            conn.commit()
+            cnt = conn.execute("SELECT COUNT(*) FROM giveaway_entries WHERE giveaway_id = ?", (giveaway_id,)).fetchone()[0]
+            return cur.rowcount > 0, cnt
+
+    def draw_giveaway_winners(self, giveaway_id: int, max_winners: int = 3) -> dict | None:
+        with self._conn() as conn:
+            g = conn.execute("SELECT * FROM giveaways WHERE id = ? AND status = 'active'", (giveaway_id,)).fetchone()
+            if not g:
+                return None
+            entries = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM giveaway_entries WHERE giveaway_id = ?", (giveaway_id,)).fetchall()
+            ]
+            conn.execute("UPDATE giveaways SET status = 'drawn', closed_at = ? WHERE id = ?", (now_iso(), giveaway_id))
+            conn.commit()
+
+        count = min(max_winners, len(entries))
+        chosen = random.sample(entries, k=count) if count else []
+        shares = split_prize_pool(g["total_tokens"], count)
+
+        winners = []
+        for idx, (entry, tokens) in enumerate(zip(chosen, shares), start=1):
+            winners.append(
+                {
+                    "rank": idx,
+                    "user_id": entry["user_id"],
+                    "username": entry["username"],
+                    "full_name": entry["full_name"],
+                    "tokens": tokens,
+                    "pearls": tokens * g["pearls_each"],
+                }
+            )
+        return {
+            "giveaway_id": giveaway_id,
+            "total_tokens": g["total_tokens"],
+            "pearls_each": g["pearls_each"],
+            "total_pearls": g["total_tokens"] * g["pearls_each"],
+            "entries_count": len(entries),
+            "winners": winners,
+        }
+
+    def cancel_giveaway(self, chat_id: int) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE giveaways SET status = 'cancelled', closed_at = ? WHERE chat_id = ? AND status = 'active'",
+                (now_iso(), chat_id),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+
+    # ---- Export & Daily Backup ----
+    def export_all_to_files(self, out_dir: str = "/app/data/exports") -> tuple[Path, Path, Path | None]:
+        Path(out_dir).mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(ZoneInfo(settings.timezone)).strftime("%Y%m%d_%H%M%S")
+        json_path = Path(out_dir) / f"pokevee_export_{stamp}.json"
+        csv_path = Path(out_dir) / f"pokevee_battles_{stamp}.csv"
+
+        with self._conn() as conn:
+            moves = [dict(r) for r in conn.execute("SELECT * FROM synced_moves ORDER BY seen_count DESC").fetchall()]
+            battles = [dict(r) for r in conn.execute("SELECT * FROM battle_logs ORDER BY id DESC").fetchall()]
+            admins = [dict(r) for r in conn.execute("SELECT * FROM bot_admins").fetchall()]
+            msgs_count = conn.execute("SELECT COUNT(*) FROM pokevee_messages").fetchone()[0]
+            giveaways = [dict(r) for r in conn.execute("SELECT * FROM giveaways ORDER BY id DESC LIMIT 50").fetchall()]
+
+        payload = {
+            "exported_at": now_iso(),
+            "total_pokevee_messages": msgs_count,
+            "pokemon_cached": len(self.get_all_pokemon()),
+            "bot_admins": admins,
+            "synced_moves": moves,
+            "battle_logs": battles,
+            "recent_giveaways": giveaways,
+        }
+        json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        with csv_path.open("w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=["id", "chat_id", "winner", "loser", "prize", "msg_date", "created_at"])
+            writer.writeheader()
+            writer.writerows(battles)
+
+        db_copy_path: Path | None = None
+        if self.path != ":memory:" and Path(self.path).exists():
+            db_copy_path = Path(out_dir) / f"pokevee_dex_{stamp}.db"
+            shutil.copy2(self.path, db_copy_path)
+
+        return json_path, csv_path, db_copy_path

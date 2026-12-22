@@ -1,0 +1,942 @@
+import asyncio
+import hashlib
+import html
+import json
+import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ChatType, ParseMode
+from aiogram.filters import Command
+from aiogram.types import (
+    CallbackQuery,
+    FSInputFile,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    InlineQuery,
+    InlineQueryResultArticle,
+    InputTextMessageContent,
+    Message,
+)
+
+from app.config import settings
+from app.db import Database, split_prize_pool, today_iso
+from app.parser import parse_pokevee_message
+from app.pokedex import PokedexService, make_stat_bar, speed_tiers
+from app.types_chart import COUNTER_MOVE_HINTS, TYPE_EMOJI, get_defensive_profile, normalize_type
+
+logging.basicConfig(level=logging.INFO)
+dp = Dispatcher()
+
+db = Database()
+db.load_seed_json()
+dex = PokedexService(db)
+
+
+async def send_log(bot: Bot, text: str) -> None:
+    logs_chat_id = db.get_logs_chat_id()
+    if not logs_chat_id:
+        return
+    try:
+        await bot.send_message(chat_id=logs_chat_id, text=f"📝 <b>[Auto Log]</b> {text}")
+    except Exception as exc:
+        logging.warning("Failed to send auto log to %s: %s", logs_chat_id, exc)
+
+
+async def run_backup_to_group(bot: Bot, reason: str = "Daily Auto Backup") -> tuple[bool, str]:
+    backup_chat_id = db.get_backup_chat_id()
+    if not backup_chat_id:
+        return False, "No backup group set. Run <code>/setbackup</code> in your backup group first."
+    try:
+        json_path, csv_path, db_path = db.export_all_to_files()
+        stamp = today_iso()
+        await bot.send_document(
+            chat_id=backup_chat_id,
+            document=FSInputFile(str(json_path)),
+            caption=f"💾 <b>{html.escape(reason)}</b> ({stamp}) — JSON Snapshot",
+        )
+        await bot.send_document(
+            chat_id=backup_chat_id,
+            document=FSInputFile(str(csv_path)),
+            caption=f"📊 Battle Logs CSV ({stamp})",
+        )
+        if db_path:
+            await bot.send_document(
+                chat_id=backup_chat_id,
+                document=FSInputFile(str(db_path)),
+                caption=f"🗄️ SQLite DB Backup ({stamp})",
+            )
+        db.set_setting("last_backup_date", stamp)
+        await send_log(bot, f"{html.escape(reason)} sent to backup group (<code>{backup_chat_id}</code>).")
+        return True, f"Backup sent to <code>{backup_chat_id}</code>."
+    except Exception as exc:
+        logging.warning("Backup failed: %s", exc)
+        return False, f"Backup failed: {html.escape(str(exc))}"
+
+
+def format_types(types: list[str]) -> str:
+    return " / ".join(f"{TYPE_EMOJI.get(t, '')} {t}" for t in types)
+
+
+def render_build_card(mon: dict) -> str:
+    s = mon["stats"]
+    bst = sum(s.values())
+    prof = get_defensive_profile(mon["types"])
+    weak_parts = []
+    if prof["quad_weak"]:
+        weak_parts.append("4× " + ", ".join(prof["quad_weak"]))
+    if prof["weak"]:
+        weak_parts.append("2× " + ", ".join(prof["weak"]))
+    weak_line = " · ".join(weak_parts) or "None"
+    dex_str = f"#{mon['dex']:03d} " if mon.get("dex") else ""
+
+    moves_note = (
+        "\n".join(f"{i}. {html.escape(m)}" for i, m in enumerate(mon["moveset"], 1))
+        if mon.get("moveset")
+        else "<i>Not added yet (customizable later)</i>"
+    )
+
+    return (
+        f"<b>{dex_str}{html.escape(mon['name'])}</b> · {format_types(mon['types'])}\n"
+        f"<b>BST:</b> {bst} · <b>Role:</b> {html.escape(mon['role'])}\n\n"
+        f"<b>Base Stats</b>\n"
+        f"<code>HP </code> <code>{make_stat_bar(s['hp'])}</code> <b>{s['hp']}</b>\n"
+        f"<code>Atk</code> <code>{make_stat_bar(s['atk'])}</code> <b>{s['atk']}</b>\n"
+        f"<code>Def</code> <code>{make_stat_bar(s['def'])}</code> <b>{s['def']}</b>\n"
+        f"<code>SpA</code> <code>{make_stat_bar(s['spa'])}</code> <b>{s['spa']}</b>\n"
+        f"<code>SpD</code> <code>{make_stat_bar(s['spd'])}</code> <b>{s['spd']}</b>\n"
+        f"<code>Spe</code> <code>{make_stat_bar(s['spe'])}</code> <b>{s['spe']}</b>\n\n"
+        f"<b>Recommended EV Build</b>\n"
+        f"• <b>EVs:</b> <code>{html.escape(mon['ev_spread'])}</code>\n"
+        f"• <b>Nature:</b> {html.escape(mon['nature'])}\n"
+        f"• <b>Moveset:</b> {moves_note}\n\n"
+        f"<b>Weaknesses:</b> {weak_line}"
+    )
+
+
+def render_counter_card(mon: dict) -> str:
+    prof = get_defensive_profile(mon["types"])
+    counters = dex.get_counters(mon, limit=4)
+
+    lines = [f"⚔️ <b>Best Counters for {html.escape(mon['name'])}</b> ({format_types(mon['types'])})\n"]
+    weak_parts = []
+    if prof["quad_weak"]:
+        weak_parts.append("<b>4×</b> " + ", ".join(prof["quad_weak"]))
+    if prof["weak"]:
+        weak_parts.append("<b>2×</b> " + ", ".join(prof["weak"]))
+    lines.append("<b>Weak To:</b> " + (" · ".join(weak_parts) or "None"))
+    if prof["immune"]:
+        lines.append("<b>Immune To:</b> " + ", ".join(prof["immune"]))
+
+    top_weak_types = prof["quad_weak"] + prof["weak"]
+    if top_weak_types:
+        lines.append("\n<b>Best Counter Move Types:</b>")
+        for t in top_weak_types[:4]:
+            mult = "4×" if t in prof["quad_weak"] else "2×"
+            hint = COUNTER_MOVE_HINTS.get(t, t)
+            lines.append(f"• {TYPE_EMOJI.get(t, '')} <b>{t} ({mult})</b> — e.g. {hint}")
+
+    if counters:
+        lines.append("\n<b>Top Counter Pokémon:</b>")
+        for i, c in enumerate(counters, 1):
+            mult_lbl = "4×" if c["off_mult"] >= 4 else "2×"
+            spd_note = f"Outspeeds ({c['spe']} vs {mon['stats']['spe']})" if c["outspeeds"] else f"Spe {c['spe']}"
+            lines.append(f"{i}. <b>{html.escape(c['name'])}</b> ({mult_lbl}) · {spd_note}")
+
+    return "\n".join(lines)
+
+
+def render_giveaway_card(g: dict) -> str:
+    shares = split_prize_pool(g["total_tokens"], 3)
+    return (
+        f"🎉 <b>Token Giveaway Live!</b>\n\n"
+        f"• <b>Total Pool:</b> {g['total_tokens']:,} Tokens\n"
+        f"• <b>Value Each:</b> {g['pearls_each']:,} Pearls\n"
+        f"• <b>Total Value:</b> <b>{g['total_pearls']:,} Pearls</b>\n"
+        f"• <b>Participants:</b> <b>{g['entries_count']}</b>\n\n"
+        f"<b>3-Winner Split (50% / 30% / 20%):</b>\n"
+        f"🥇 1st: <b>{shares[0]:,}</b> tokens ({shares[0] * g['pearls_each']:,} pearls)\n"
+        f"🥈 2nd: <b>{shares[1]:,}</b> tokens ({shares[1] * g['pearls_each']:,} pearls)\n"
+        f"🥉 3rd: <b>{shares[2]:,}</b> tokens ({shares[2] * g['pearls_each']:,} pearls)"
+    )
+
+
+def giveaway_keyboard(gid: int) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="🎟️ Join Giveaway", callback_data=f"gjoin:{gid}")],
+            [InlineKeyboardButton(text="🏆 Pick 3 Winners (Admin)", callback_data=f"gdraw:{gid}")],
+        ]
+    )
+
+
+def build_buttons(name: str) -> InlineKeyboardMarkup:
+    key = name.lower().replace(" ", "_")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="⚔️ Counters", callback_data=f"ctr:{key}"),
+                InlineKeyboardButton(text="⚡ Speed Tiers", callback_data=f"spd:{key}"),
+            ]
+        ]
+    )
+
+
+def counter_buttons(name: str) -> InlineKeyboardMarkup:
+    key = name.lower().replace(" ", "_")
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(text="📊 EV Build", callback_data=f"bld:{key}"),
+                InlineKeyboardButton(text="⚡ Speed Tiers", callback_data=f"spd:{key}"),
+            ]
+        ]
+    )
+
+
+async def apply_battle_state(bot: Bot, chat_id: int, msg_id: int | None, text: str) -> dict:
+    parsed = parse_pokevee_message(text)
+    if parsed.state == "challenge":
+        return {"action": "ignored_challenge", "parsed": parsed}
+
+    for mv in parsed.moves_seen:
+        db.upsert_synced_move(mv["name"], mv["type"], mv["power"], mv["accuracy"])
+
+    if parsed.state == "battle_start" and msg_id:
+        try:
+            await bot.pin_chat_message(chat_id=chat_id, message_id=msg_id, disable_notification=True)
+            db.set_active_pin(chat_id, msg_id)
+            await send_log(bot, f"📌 Battle pinned in chat <code>{chat_id}</code> (msg <code>{msg_id}</code>).")
+            return {"action": "pinned", "parsed": parsed}
+        except Exception as exc:
+            logging.warning("Pin failed in %s: %s", chat_id, exc)
+            return {"action": "pin_failed", "parsed": parsed}
+
+    if parsed.state == "battle_end":
+        winner = parsed.winner or "Unknown"
+        loser = parsed.loser or "Unknown"
+        db.log_battle_result(chat_id, winner, loser, parsed.prize)
+        await send_log(
+            bot,
+            f"🏁 Battle ended in <code>{chat_id}</code>: <b>{html.escape(winner)}</b> defeated "
+            f"<b>{html.escape(loser)}</b> (Prize: {parsed.prize} 💵).",
+        )
+        active = db.get_active_pin(chat_id)
+        if active:
+            try:
+                await bot.unpin_chat_message(chat_id=chat_id, message_id=active["message_id"])
+            except Exception as exc:
+                logging.warning("Unpin failed in %s: %s", chat_id, exc)
+            db.clear_active_pin(chat_id)
+            return {"action": "unpinned", "parsed": parsed}
+        return {"action": "battle_logged", "parsed": parsed}
+
+    return {"action": "parsed", "parsed": parsed}
+
+
+async def process_sync_batch(chat_id: int, only_today: bool) -> dict:
+    rows = db.get_messages_for_sync(chat_id, only_today=only_today)
+    moves_count = 0
+    battles_ended = 0
+    battles_started = 0
+    ids: list[int] = []
+    for row in rows:
+        ids.append(row["id"])
+        parsed = parse_pokevee_message(row["raw_text"])
+        for mv in parsed.moves_seen:
+            db.upsert_synced_move(mv["name"], mv["type"], mv["power"], mv["accuracy"])
+            moves_count += 1
+        if parsed.state == "battle_start":
+            battles_started += 1
+        elif parsed.state == "battle_end":
+            battles_ended += 1
+            if not row["synced"]:
+                db.log_battle_result(chat_id, parsed.winner or "Unknown", parsed.loser or "Unknown", parsed.prize, msg_date=row["msg_date"])
+    db.mark_messages_synced(ids)
+    return {
+        "messages": len(rows),
+        "moves": moves_count,
+        "battles_started": battles_started,
+        "battles_ended": battles_ended,
+    }
+
+
+def extract_target_user_id(message: Message) -> int | None:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].strip().isdigit():
+        return int(parts[1].strip())
+    if message.reply_to_message and message.reply_to_message.from_user:
+        return message.reply_to_message.from_user.id
+    return None
+
+
+def parse_chat_id_arg(message: Message) -> int:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2:
+        raw = parts[1].strip()
+        if raw.lstrip("-").isdigit():
+            return int(raw)
+    return message.chat.id
+
+
+# ---- Public Commands ----
+@dp.message(Command("start"))
+async def cmd_start(message: Message) -> None:
+    await message.answer(
+        f"⚡ <b>Welcome to Pokévee Dex (@{html.escape(settings.bot_username)})</b>\n"
+        f"Your <b>@{html.escape(settings.pokevee_bot_username)}</b> EV, counter &amp; battle companion.\n\n"
+        "<b>Public Commands:</b>\n"
+        "• <code>/build Charizard</code> — 6 base stats, EV spread &amp; Nature\n"
+        "• <code>/counter Charizard</code> — Weaknesses, counter move types &amp; top counters\n"
+        "• <code>/type Fire Flying</code> — Instant type weakness chart\n"
+        "• <code>/speed Charizard Garchomp</code> — Speed tier comparison\n"
+        "• <code>/rankings</code> — Battle leaderboard from synced matches\n"
+        "• <code>/gstatus</code> — Active token giveaway &amp; Join button\n"
+        f"• <b>Inline:</b> Type <code>@{html.escape(settings.bot_username)} garchomp</code> in any chat!"
+    )
+
+
+@dp.message(Command("build"))
+async def cmd_build(message: Message) -> None:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("Usage: <code>/build Charizard</code>")
+        return
+    mon = await dex.get_pokemon(parts[1])
+    if not mon:
+        await message.answer(f"Could not find <b>{html.escape(parts[1])}</b>. Check the spelling and try again.")
+        return
+    await message.answer(render_build_card(mon), reply_markup=build_buttons(mon["name"]))
+
+
+@dp.message(Command("counter"))
+async def cmd_counter(message: Message) -> None:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("Usage: <code>/counter Charizard</code>")
+        return
+    mon = await dex.get_pokemon(parts[1])
+    if not mon:
+        await message.answer(f"Could not find <b>{html.escape(parts[1])}</b>. Check the spelling and try again.")
+        return
+    await message.answer(render_counter_card(mon), reply_markup=counter_buttons(mon["name"]))
+
+
+@dp.message(Command("type"))
+async def cmd_type(message: Message) -> None:
+    parts = (message.text or "").split()[1:]
+    if not parts or len(parts) > 2:
+        await message.answer("Usage: <code>/type Fire Flying</code> or <code>/type Water</code>")
+        return
+    types = []
+    for p in parts:
+        nt = normalize_type(p)
+        if not nt:
+            await message.answer(f"Unknown type: <b>{html.escape(p)}</b>")
+            return
+        types.append(nt)
+
+    prof = get_defensive_profile(types)
+    lines = [f"🛡️ <b>Defensive Type Chart:</b> {format_types(types)}\n"]
+    if prof["quad_weak"]:
+        lines.append("<b>4× Weak:</b> " + ", ".join(prof["quad_weak"]))
+    if prof["weak"]:
+        lines.append("<b>2× Weak:</b> " + ", ".join(prof["weak"]))
+    if prof["resist"]:
+        lines.append("<b>½× Resist:</b> " + ", ".join(prof["resist"]))
+    if prof["quad_resist"]:
+        lines.append("<b>¼× Resist:</b> " + ", ".join(prof["quad_resist"]))
+    if prof["immune"]:
+        lines.append("<b>0× Immune:</b> " + ", ".join(prof["immune"]))
+    await message.answer("\n".join(lines))
+
+
+@dp.message(Command("speed"))
+async def cmd_speed(message: Message) -> None:
+    parts = (message.text or "").split()[1:]
+    if not parts:
+        await message.answer("Usage: <code>/speed Charizard</code> or <code>/speed Charizard Garchomp</code>")
+        return
+    m1 = await dex.get_pokemon(parts[0])
+    if not m1:
+        await message.answer(f"Could not find <b>{html.escape(parts[0])}</b>.")
+        return
+
+    if len(parts) == 1:
+        t100 = speed_tiers(m1["stats"]["spe"], 100)
+        t50 = speed_tiers(m1["stats"]["spe"], 50)
+        await message.answer(
+            f"⚡ <b>{html.escape(m1['name'])} Speed Tiers</b> (Base: <b>{m1['stats']['spe']}</b>)\n\n"
+            f"<b>Lv. 100:</b> 0 EV: {t100['neutral_0']} · Max Neutral: {t100['neutral_252']} · Max+: {t100['pos_252']} · Scarf+: {t100['scarf_pos']}\n"
+            f"<b>Lv. 50:</b> 0 EV: {t50['neutral_0']} · Max Neutral: {t50['neutral_252']} · Max+: {t50['pos_252']} · Scarf+: {t50['scarf_pos']}"
+        )
+        return
+
+    m2 = await dex.get_pokemon(parts[1])
+    if not m2:
+        await message.answer(f"Could not find <b>{html.escape(parts[1])}</b>.")
+        return
+    s1, s2 = m1["stats"]["spe"], m2["stats"]["spe"]
+    if s1 > s2:
+        verdict = f"<b>{html.escape(m1['name'])}</b> moves first ({s1} vs {s2})."
+    elif s2 > s1:
+        verdict = f"<b>{html.escape(m2['name'])}</b> moves first ({s2} vs {s1})."
+    else:
+        verdict = f"<b>Speed Tie!</b> Both have {s1} Base Speed."
+    await message.answer(f"⚡ <b>Speed Check:</b> {html.escape(m1['name'])} vs {html.escape(m2['name'])}\n{verdict}")
+
+
+@dp.message(Command("rankings"))
+async def cmd_rankings(message: Message) -> None:
+    is_group = message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
+    rows = db.get_battle_rankings(chat_id=message.chat.id if is_group else None, limit=10)
+    if not rows:
+        await message.answer("No battles synced yet! Promote a Bot Admin and use <code>/sync</code>.")
+        return
+    title = "Group Battle Rankings" if is_group else "Global Battle Rankings"
+    lines = [f"🏆 <b>{title}</b>\n"]
+    for i, r in enumerate(rows, 1):
+        total = r["wins"] + r["losses"]
+        wr = round((r["wins"] / total) * 100) if total else 0
+        lines.append(
+            f"{i}. <b>{html.escape(r['player'])}</b> — {r['wins']}W / {r['losses']}L ({wr}%) · {r['prize']} 💵"
+        )
+    await message.answer("\n".join(lines))
+
+
+@dp.message(Command("gstatus"))
+async def cmd_gstatus(message: Message) -> None:
+    g = db.get_active_giveaway(message.chat.id)
+    if not g:
+        await message.answer("No active token giveaway in this chat right now.")
+        return
+    await message.answer(render_giveaway_card(g), reply_markup=giveaway_keyboard(g["id"]))
+
+
+# ---- Owner-Only Commands (Logs, Backup, Admins, Export) ----
+@dp.message(Command("setlogs"))
+async def cmd_setlogs(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    target = parse_chat_id_arg(message)
+    db.set_setting("logs_chat_id", str(target))
+    await message.answer(f"✅ Auto logs group set to <code>{target}</code>.")
+    await send_log(bot, "Auto logging is now enabled for this group!")
+
+
+@dp.message(Command("clearlogs"))
+async def cmd_clearlogs(message: Message) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    db.delete_setting("logs_chat_id")
+    await message.answer("🗑️ Auto logs group cleared.")
+
+
+@dp.message(Command("setbackup"))
+async def cmd_setbackup(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    target = parse_chat_id_arg(message)
+    db.set_setting("backup_chat_id", str(target))
+    await message.answer(
+        f"✅ Daily auto-backup group set to <code>{target}</code> "
+        f"(runs daily at <b>{settings.backup_hour:02d}:{settings.backup_minute:02d}</b> {settings.timezone})."
+    )
+    await send_log(bot, f"Daily backup group set to <code>{target}</code>.")
+
+
+@dp.message(Command("clearbackup"))
+async def cmd_clearbackup(message: Message) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    db.delete_setting("backup_chat_id")
+    await message.answer("🗑️ Daily auto-backup group cleared.")
+
+
+@dp.message(Command("backupnow"))
+async def cmd_backupnow(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    ok, note = await run_backup_to_group(bot, reason="Manual Backup")
+    await message.answer(f"{'✅' if ok else '⚠️'} {note}")
+
+
+@dp.message(Command("addadmin"))
+async def cmd_addadmin(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    target_id = extract_target_user_id(message)
+    if not target_id:
+        await message.answer("Usage: Reply to a user with <code>/addadmin</code> or pass <code>/addadmin USER_ID</code>.")
+        return
+    db.add_admin(target_id, message.from_user.id)
+    await message.answer(f"✅ User <code>{target_id}</code> promoted to <b>Bot Admin</b>.")
+    await send_log(bot, f"Bot Admin added: <code>{target_id}</code>")
+
+
+@dp.message(Command("removeadmin"))
+async def cmd_removeadmin(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    target_id = extract_target_user_id(message)
+    if not target_id:
+        await message.answer("Usage: Reply to a user with <code>/removeadmin</code> or pass <code>/removeadmin USER_ID</code>.")
+        return
+    removed = db.remove_admin(target_id)
+    msg = f"🗑️ Removed <code>{target_id}</code> from Bot Admins." if removed else f"User <code>{target_id}</code> is not a Bot Admin."
+    await message.answer(msg)
+    if removed:
+        await send_log(bot, f"Bot Admin removed: <code>{target_id}</code>")
+
+
+@dp.message(Command("admins"))
+async def cmd_admins(message: Message) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    admins = db.list_admins()
+    if not admins:
+        await message.answer("No promoted Bot Admins yet. Only you (Owner) have access.")
+        return
+    lines = ["🛡️ <b>Promoted Bot Admins</b>\n"]
+    for a in admins:
+        lines.append(f"• <code>{a['user_id']}</code>")
+    await message.answer("\n".join(lines))
+
+
+@dp.message(Command("export"))
+async def cmd_export(message: Message) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    json_path, csv_path, db_path = db.export_all_to_files()
+    await message.answer_document(FSInputFile(str(json_path)), caption="📦 Pokévee Dex JSON backup")
+    await message.answer_document(FSInputFile(str(csv_path)), caption="📊 Battle logs CSV export")
+    if db_path:
+        await message.answer_document(FSInputFile(str(db_path)), caption="🗄️ SQLite DB backup")
+
+
+# ---- Giveaway Commands (Owner + Promoted Bot Admins) ----
+@dp.message(Command("giveaway"))
+async def cmd_giveaway(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split()[1:]
+    if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        await message.answer("Usage: <code>/giveaway &lt;tokens&gt; &lt;pearls_each&gt;</code>\nExample: <code>/giveaway 100 100</code>")
+        return
+    tokens, pearls_each = int(parts[0]), int(parts[1])
+    if tokens <= 0 or pearls_each <= 0:
+        await message.answer("Both tokens and pearls per token must be positive numbers.")
+        return
+    g = db.create_giveaway(message.chat.id, message.from_user.id, tokens, pearls_each)
+    await message.answer(render_giveaway_card(g), reply_markup=giveaway_keyboard(g["id"]))
+    await send_log(bot, f"🎉 Giveaway started in <code>{message.chat.id}</code>: {tokens:,} tokens @ {pearls_each:,} pearls each.")
+
+
+@dp.message(Command("settokens"))
+async def cmd_settokens(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await message.answer("Usage: <code>/settokens 150</code>")
+        return
+    g = db.get_active_giveaway(message.chat.id)
+    if not g:
+        await message.answer("No active giveaway in this chat. Start one with <code>/giveaway 100 100</code>.")
+        return
+    updated = db.update_giveaway_tokens(g["id"], int(parts[1].strip()))
+    await message.answer("✅ Updated tokens!\n\n" + render_giveaway_card(updated), reply_markup=giveaway_keyboard(updated["id"]))
+    await send_log(bot, f"Giveaway #{updated['id']} tokens set to {updated['total_tokens']:,}.")
+
+
+@dp.message(Command("addtokens"))
+async def cmd_addtokens(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await message.answer("Usage: <code>/addtokens +50</code> or <code>/addtokens -20</code>")
+        return
+    raw = parts[1].strip().replace("+", "")
+    if not raw.lstrip("-").isdigit():
+        await message.answer("Please pass a whole number like <code>+50</code> or <code>-20</code>.")
+        return
+    g = db.get_active_giveaway(message.chat.id)
+    if not g:
+        await message.answer("No active giveaway in this chat.")
+        return
+    delta = int(raw)
+    updated = db.update_giveaway_tokens(g["id"], g["total_tokens"] + delta)
+    await message.answer(
+        f"✅ Adjusted tokens by <b>{delta:+}</b>!\n\n" + render_giveaway_card(updated),
+        reply_markup=giveaway_keyboard(updated["id"]),
+    )
+    await send_log(bot, f"Giveaway #{updated['id']} tokens adjusted by {delta:+} (now {updated['total_tokens']:,}).")
+
+
+@dp.message(Command("setprice"))
+async def cmd_setprice(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await message.answer("Usage: <code>/setprice 150</code> (pearls per token)")
+        return
+    g = db.get_active_giveaway(message.chat.id)
+    if not g:
+        await message.answer("No active giveaway in this chat.")
+        return
+    updated = db.update_giveaway_price(g["id"], int(parts[1].strip()))
+    await message.answer("✅ Updated pearl value per token!\n\n" + render_giveaway_card(updated), reply_markup=giveaway_keyboard(updated["id"]))
+    await send_log(bot, f"Giveaway #{updated['id']} price set to {updated['pearls_each']:,} pearls/token.")
+
+
+@dp.message(Command("draw"))
+async def cmd_draw(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    g = db.get_active_giveaway(message.chat.id)
+    if not g:
+        await message.answer("No active giveaway to draw.")
+        return
+    await announce_draw(bot, message.chat.id, g["id"])
+
+
+@dp.message(Command("cancelgiveaway"))
+async def cmd_cancelgiveaway(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    ok = db.cancel_giveaway(message.chat.id)
+    await message.answer("🗑️ Active giveaway cancelled." if ok else "No active giveaway in this chat.")
+    if ok:
+        await send_log(bot, f"Giveaway cancelled in chat <code>{message.chat.id}</code>.")
+
+
+async def announce_draw(bot: Bot, chat_id: int, giveaway_id: int) -> None:
+    res = db.draw_giveaway_winners(giveaway_id, max_winners=3)
+    if not res:
+        await bot.send_message(chat_id=chat_id, text="This giveaway is already closed.")
+        return
+    if not res["winners"]:
+        await bot.send_message(chat_id=chat_id, text="Giveaway closed — nobody joined!")
+        return
+
+    medals = {1: "🥇", 2: "🥈", 3: "🥉"}
+    lines = [
+        f"🏆 <b>Giveaway Winners!</b>",
+        f"Pool: <b>{res['total_tokens']:,} Tokens</b> ({res['total_pearls']:,} Pearls) · Entries: <b>{res['entries_count']}</b>\n",
+    ]
+    for w in res["winners"]:
+        tag = f"@{html.escape(w['username'])}" if w["username"] else html.escape(w["full_name"])
+        lines.append(f"{medals.get(w['rank'], '🎉')} <b>{tag}</b> — <b>{w['tokens']:,}</b> tokens ({w['pearls']:,} pearls)")
+    text = "\n".join(lines)
+    await bot.send_message(chat_id=chat_id, text=text)
+    await send_log(bot, f"Giveaway #{giveaway_id} drawn in <code>{chat_id}</code> ({len(res['winners'])} winners).")
+
+
+# ---- Bot-Admin-Only Commands (/sync, /synced, /pin, /end) ----
+@dp.message(Command("sync"))
+async def cmd_sync(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+
+    if message.reply_to_message and message.reply_to_message.text:
+        text = message.reply_to_message.text
+        parsed = parse_pokevee_message(text)
+        db.log_pokevee_message(message.chat.id, message.reply_to_message.message_id, text, parsed.state)
+        res = await apply_battle_state(bot, message.chat.id, message.reply_to_message.message_id, text)
+        await message.answer(
+            f"✅ Synced replied message · State: <b>{parsed.state}</b> · Action: <b>{res['action']}</b>"
+        )
+        return
+
+    stats = await process_sync_batch(message.chat.id, only_today=True)
+    summary = (
+        f"🔄 <b>Today's @Pokeveebot Sync Complete</b>\n"
+        f"• Messages processed: <b>{stats['messages']}</b>\n"
+        f"• Moves updated: <b>{stats['moves']}</b>\n"
+        f"• Battles started: <b>{stats['battles_started']}</b> | Ended: <b>{stats['battles_ended']}</b>"
+    )
+    await message.answer(summary)
+    await send_log(bot, f"/sync run in <code>{message.chat.id}</code> ({stats['messages']} msgs, {stats['moves']} moves).")
+
+
+@dp.message(Command("synced"))
+async def cmd_synced(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    stats = await process_sync_batch(message.chat.id, only_today=False)
+    summary = (
+        f"📚 <b>Full Group @Pokeveebot Sync Complete</b>\n"
+        f"• Total messages synced: <b>{stats['messages']}</b>\n"
+        f"• Moves updated: <b>{stats['moves']}</b>\n"
+        f"• Battles started: <b>{stats['battles_started']}</b> | Ended: <b>{stats['battles_ended']}</b>"
+    )
+    await message.answer(summary)
+    await send_log(bot, f"/synced run in <code>{message.chat.id}</code> ({stats['messages']} total msgs).")
+
+
+@dp.message(Command("pin"))
+async def cmd_pin(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    if not message.reply_to_message:
+        await message.answer("Reply to a battle message with <code>/pin</code> to pin it silently.")
+        return
+    text = message.reply_to_message.text or ""
+    parsed = parse_pokevee_message(text)
+    if parsed.state == "challenge":
+        await message.answer("Skipped: that's an unaccepted challenge lobby message, not a started battle.")
+        return
+    try:
+        await bot.pin_chat_message(
+            chat_id=message.chat.id,
+            message_id=message.reply_to_message.message_id,
+            disable_notification=True,
+        )
+        db.set_active_pin(message.chat.id, message.reply_to_message.message_id)
+        kb = InlineKeyboardMarkup(
+            inline_keyboard=[[InlineKeyboardButton(text="✅ End & Unpin Battle", callback_data=f"unpin:{message.chat.id}")]]
+        )
+        await message.answer("📌 Battle message pinned silently.", reply_markup=kb)
+        await send_log(bot, f"📌 Battle pinned manually in <code>{message.chat.id}</code>.")
+    except Exception as exc:
+        await message.answer(f"Could not pin (make sure I have Pin Messages permission): {html.escape(str(exc))}")
+
+
+@dp.message(Command("end"))
+async def cmd_end(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    active = db.get_active_pin(message.chat.id)
+    if not active:
+        await message.answer("No active pinned battle found for this chat.")
+        return
+    try:
+        await bot.unpin_chat_message(chat_id=message.chat.id, message_id=active["message_id"])
+    except Exception as exc:
+        logging.warning("Unpin error: %s", exc)
+    db.clear_active_pin(message.chat.id)
+    await message.answer("✅ Active battle message unpinned.")
+    await send_log(bot, f"Active battle unpinned in <code>{message.chat.id}</code>.")
+
+
+# ---- Backfill Export Upload (Bot Admins / Owner in DM) ----
+@dp.message(F.document)
+async def handle_export_upload(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    doc = message.document
+    if not doc or not (doc.file_name or "").lower().endswith(".json"):
+        return
+    file_info = await bot.get_file(doc.file_id)
+    raw_bytes = await bot.download_file(file_info.file_path)
+    try:
+        data = json.loads(raw_bytes.read().decode("utf-8"))
+    except Exception:
+        await message.answer("Could not parse that JSON file.")
+        return
+
+    target_chat_id = message.chat.id
+    messages = data.get("messages", [])
+    imported = 0
+    for m in messages:
+        if m.get("type") != "message":
+            continue
+        sender = str(m.get("from", "")).lower()
+        if settings.pokevee_bot_username.lower() not in sender and "pokevee" not in sender:
+            continue
+        txt = m.get("text", "")
+        if isinstance(txt, list):
+            txt = "".join(x if isinstance(x, str) else x.get("text", "") for x in txt)
+        if not txt.strip():
+            continue
+        mdate = str(m.get("date", ""))[:10] or None
+        parsed = parse_pokevee_message(txt)
+        db.log_pokevee_message(target_chat_id, m.get("id"), txt, parsed.state, msg_date=mdate)
+        for mv in parsed.moves_seen:
+            db.upsert_synced_move(mv["name"], mv["type"], mv["power"], mv["accuracy"])
+        if parsed.state == "battle_end":
+            db.log_battle_result(target_chat_id, parsed.winner or "Unknown", parsed.loser or "Unknown", parsed.prize, msg_date=mdate)
+        imported += 1
+
+    await message.answer(f"📥 Imported <b>{imported}</b> @Pokeveebot messages from <code>{html.escape(doc.file_name)}</code>!")
+    await send_log(bot, f"📥 Imported {imported} messages from <code>{html.escape(doc.file_name)}</code>.")
+
+
+# ---- Forwarded @Pokeveebot Messages (Bot Admins / Owner) ----
+@dp.message(F.forward_origin, F.text)
+async def handle_forwarded(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    text = message.text or ""
+    parsed = parse_pokevee_message(text)
+    db.log_pokevee_message(message.chat.id, message.message_id, text, parsed.state)
+    res = await apply_battle_state(bot, message.chat.id, None, text)
+    await message.answer(
+        f"✅ Saved forwarded @Pokeveebot message · State: <b>{parsed.state}</b> · "
+        f"Moves parsed: <b>{len(parsed.moves_seen)}</b> · Action: <b>{res['action']}</b>"
+    )
+
+
+# ---- Inline Search (@VeeStatBot <pokemon>) ----
+@dp.inline_query()
+async def handle_inline(query: InlineQuery) -> None:
+    results = dex.search_prefix(query.query, limit=6)
+    articles = []
+    for mon in results:
+        b_id = hashlib.md5(f"b:{mon['name']}".encode()).hexdigest()
+        c_id = hashlib.md5(f"c:{mon['name']}".encode()).hexdigest()
+        articles.append(
+            InlineQueryResultArticle(
+                id=b_id,
+                title=f"{mon['name']} — EV Build & Stats",
+                description=f"{'/'.join(mon['types'])} · {mon['ev_spread']} · {mon['nature']}",
+                input_message_content=InputTextMessageContent(
+                    message_text=render_build_card(mon), parse_mode=ParseMode.HTML
+                ),
+            )
+        )
+        articles.append(
+            InlineQueryResultArticle(
+                id=c_id,
+                title=f"{mon['name']} — Counters & Weaknesses",
+                description=f"See 4×/2× weaknesses & best counter move types for {mon['name']}",
+                input_message_content=InputTextMessageContent(
+                    message_text=render_counter_card(mon), parse_mode=ParseMode.HTML
+                ),
+            )
+        )
+    await query.answer(articles[:10], cache_time=60)
+
+
+# ---- Callbacks ----
+@dp.callback_query(F.data.startswith("gjoin:"))
+async def cb_giveaway_join(callback: CallbackQuery) -> None:
+    if not callback.from_user:
+        return
+    gid = int(callback.data.split(":", 1)[1])
+    joined, count = db.join_giveaway(
+        gid, callback.from_user.id, callback.from_user.username, callback.from_user.full_name
+    )
+    if count == 0:
+        await callback.answer("This giveaway is closed.", show_alert=True)
+        return
+    if joined:
+        await callback.answer(f"You're in! ({count} participants)", show_alert=True)
+        g = db.get_giveaway_by_id(gid)
+        if g and callback.message:
+            try:
+                await callback.message.edit_text(render_giveaway_card(g), reply_markup=giveaway_keyboard(gid))
+            except Exception:
+                pass
+    else:
+        await callback.answer("You already joined this giveaway!", show_alert=False)
+
+
+@dp.callback_query(F.data.startswith("gdraw:"))
+async def cb_giveaway_draw(callback: CallbackQuery, bot: Bot) -> None:
+    if not callback.from_user or not db.is_bot_admin(callback.from_user.id):
+        await callback.answer("Bot Admins only.", show_alert=True)
+        return
+    gid = int(callback.data.split(":", 1)[1])
+    await callback.answer("Drawing winners...")
+    await announce_draw(bot, callback.message.chat.id, gid)
+
+
+@dp.callback_query(F.data.startswith("ctr:"))
+async def cb_counter(callback: CallbackQuery) -> None:
+    name = callback.data.split(":", 1)[1].replace("_", " ")
+    mon = await dex.get_pokemon(name)
+    if mon:
+        await callback.message.answer(render_counter_card(mon), reply_markup=counter_buttons(mon["name"]))
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("bld:"))
+async def cb_build(callback: CallbackQuery) -> None:
+    name = callback.data.split(":", 1)[1].replace("_", " ")
+    mon = await dex.get_pokemon(name)
+    if mon:
+        await callback.message.answer(render_build_card(mon), reply_markup=build_buttons(mon["name"]))
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("spd:"))
+async def cb_speed(callback: CallbackQuery) -> None:
+    name = callback.data.split(":", 1)[1].replace("_", " ")
+    mon = await dex.get_pokemon(name)
+    if mon:
+        t100 = speed_tiers(mon["stats"]["spe"], 100)
+        t50 = speed_tiers(mon["stats"]["spe"], 50)
+        await callback.message.answer(
+            f"⚡ <b>{html.escape(mon['name'])} Speed Tiers</b> (Base: <b>{mon['stats']['spe']}</b>)\n"
+            f"• Lv.100: {t100['neutral_0']} / {t100['neutral_252']} / {t100['pos_252']} / Scarf {t100['scarf_pos']}\n"
+            f"• Lv.50: {t50['neutral_0']} / {t50['neutral_252']} / {t50['pos_252']} / Scarf {t50['scarf_pos']}"
+        )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("unpin:"))
+async def cb_unpin(callback: CallbackQuery, bot: Bot) -> None:
+    if not callback.from_user or not db.is_bot_admin(callback.from_user.id):
+        await callback.answer("Bot Admins only.", show_alert=True)
+        return
+    chat_id = int(callback.data.split(":", 1)[1])
+    active = db.get_active_pin(chat_id)
+    if active:
+        try:
+            await bot.unpin_chat_message(chat_id=chat_id, message_id=active["message_id"])
+        except Exception:
+            pass
+        db.clear_active_pin(chat_id)
+    await callback.answer("Battle unpinned!")
+    await callback.message.answer("✅ Active battle message unpinned.")
+
+
+async def pin_timeout_loop(bot: Bot) -> None:
+    if settings.pin_timeout_minutes <= 0:
+        return
+    tz = ZoneInfo(settings.timezone)
+    while True:
+        await asyncio.sleep(60)
+        now = datetime.now(tz)
+        for pin in db.get_all_active_pins():
+            try:
+                pinned_dt = datetime.fromisoformat(pin["pinned_at"])
+                if (now - pinned_dt).total_seconds() >= settings.pin_timeout_minutes * 60:
+                    await bot.unpin_chat_message(chat_id=pin["chat_id"], message_id=pin["message_id"])
+                    db.clear_active_pin(pin["chat_id"])
+                    await send_log(bot, f"Auto-unpinned expired battle in <code>{pin['chat_id']}</code>.")
+            except Exception as exc:
+                logging.warning("Auto-unpin error: %s", exc)
+
+
+async def daily_backup_loop(bot: Bot) -> None:
+    tz = ZoneInfo(settings.timezone)
+    while True:
+        await asyncio.sleep(60)
+        now = datetime.now(tz)
+        today = now.strftime("%Y-%m-%d")
+        if db.get_backup_chat_id() is None:
+            continue
+        if db.get_setting("last_backup_date") == today:
+            continue
+        if (now.hour, now.minute) >= (settings.backup_hour, settings.backup_minute):
+            await run_backup_to_group(bot, reason="Daily Auto Backup")
+
+
+async def main() -> None:
+    bot = Bot(
+        token=settings.bot_token,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML),
+    )
+    asyncio.create_task(pin_timeout_loop(bot))
+    asyncio.create_task(daily_backup_loop(bot))
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

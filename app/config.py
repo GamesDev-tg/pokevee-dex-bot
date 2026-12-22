@@ -1,0 +1,21 @@
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    bot_token: str
+    bot_username: str = "VeeStatBot"
+    owner_telegram_id: int
+    pokevee_bot_username: str = "Pokeveebot"
+
+    sqlite_path: str = "/app/data/pokevee_dex.db"
+    seed_json_path: str = "/app/data/pokemon_ev_data.json"
+    timezone: str = "Asia/Kolkata"
+    pin_timeout_minutes: int = 20
+
+    backup_hour: int = 0
+    backup_minute: int = 5
+
+
+settings = Settings()
