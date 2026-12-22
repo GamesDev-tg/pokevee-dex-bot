@@ -940,14 +940,15 @@ async def main() -> None:
         from aiohttp import web
         from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
 
-        webhook_path = f"/webhook/{settings.webhook_secret}"
+        safe_secret = hashlib.sha256(settings.webhook_secret.encode("utf-8")).hexdigest()[:32]
+        webhook_path = f"/webhook/{safe_secret}"
         full_webhook_url = f"{settings.webhook_url.rstrip('/')}{webhook_path}"
 
         async def health(_request: web.Request) -> web.Response:
             return web.json_response({"ok": True, "bot": settings.bot_username})
 
         async def on_startup(app: web.Application) -> None:
-            await bot.set_webhook(full_webhook_url, secret_token=settings.webhook_secret)
+            await bot.set_webhook(full_webhook_url, secret_token=safe_secret)
             logging.info("Webhook set to %s", full_webhook_url)
 
         async def on_shutdown(app: web.Application) -> None:
@@ -959,7 +960,7 @@ async def main() -> None:
         SimpleRequestHandler(
             dispatcher=dp,
             bot=bot,
-            secret_token=settings.webhook_secret,
+            secret_token=safe_secret,
         ).register(app, path=webhook_path)
         setup_application(app, dp, bot=bot)
         app.on_startup.append(on_startup)
