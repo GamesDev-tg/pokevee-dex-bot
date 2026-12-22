@@ -24,7 +24,7 @@ from aiogram.types import (
 from app.config import settings
 from app.db import Database, split_prize_pool, today_iso
 from app.parser import parse_pokevee_message
-from app.pokedex import NATURES_CHEATSHEET, PokedexService, derive_ev_variants, make_stat_bar, speed_tiers, suggest_item
+from app.pokedex import NATURES_CHEATSHEET, PokedexService, calc_stat, derive_ev_variants, make_stat_bar, speed_tiers, suggest_item
 from app.types_chart import COUNTER_MOVE_HINTS, TYPE_EMOJI, get_defensive_profile, normalize_type
 
 logging.basicConfig(level=logging.INFO)
@@ -594,6 +594,74 @@ async def cmd_speed(message: Message) -> None:
     await message.answer(f"⚡ <b>Speed Check:</b> {html.escape(m1['name'])} vs {html.escape(m2['name'])}\n{verdict}")
 
 
+@dp.message(Command("compare"))
+async def cmd_compare(message: Message) -> None:
+    parts = (message.text or "").split()[1:]
+    if len(parts) < 2:
+        await message.answer("Usage: <code>/compare Charizard Garchomp</code>")
+        return
+    m1 = await dex.get_pokemon(parts[0])
+    m2 = await dex.get_pokemon(parts[1])
+    if not m1 or not m2:
+        missing = parts[0] if not m1 else parts[1]
+        await message.answer(f"Could not find <b>{html.escape(missing)}</b>.")
+        return
+
+    s1, s2 = m1["stats"], m2["stats"]
+    bst1, bst2 = sum(s1.values()), sum(s2.values())
+    labels = [("hp", "HP"), ("atk", "Atk"), ("def", "Def"), ("spa", "SpA"), ("spd", "SpD"), ("spe", "Spe")]
+    lines = [
+        f"<b>{html.escape(m1['name'])}</b> vs <b>{html.escape(m2['name'])}</b>",
+        f"BST: <b>{bst1}</b> vs <b>{bst2}</b>\n",
+    ]
+    for key, label in labels:
+        v1, v2 = s1[key], s2[key]
+        mark = " &gt; " if v1 > v2 else (" &lt; " if v2 > v1 else " = ")
+        lines.append(f"<code>{label:<3}</code> <b>{v1}</b>{mark}<b>{v2}</b>")
+
+    sp1_100 = speed_tiers(s1["spe"], 100)["pos_252"]
+    sp2_100 = speed_tiers(s2["spe"], 100)["pos_252"]
+    sp1_50 = speed_tiers(s1["spe"], 50)["pos_252"]
+    sp2_50 = speed_tiers(s2["spe"], 50)["pos_252"]
+    faster = m1["name"] if s1["spe"] > s2["spe"] else (m2["name"] if s2["spe"] > s1["spe"] else "Speed Tie")
+    lines.append(
+        f"\n<b>Max+ Speed:</b>\n"
+        f"• Lv.100: {sp1_100} vs {sp2_100}\n"
+        f"• Lv.50: {sp1_50} vs {sp2_50}\n"
+        f"• Faster: <b>{html.escape(faster)}</b>"
+    )
+    await message.answer("\n".join(lines))
+
+
+@dp.message(Command("weakto"))
+async def cmd_weakto(message: Message) -> None:
+    parts = (message.text or "").split()[1:]
+    if not parts:
+        await message.answer("Usage: <code>/weakto Ice</code> or <code>/weakto Ground</code>")
+        return
+    t = normalize_type(parts[0])
+    if not t:
+        await message.answer(f"Unknown type: <b>{html.escape(parts[0])}</b>")
+        return
+
+    quad, dbl = [], []
+    for mon in db.get_all_pokemon():
+        prof = get_defensive_profile(mon["types"])
+        if t in prof["quad_weak"]:
+            quad.append(mon["name"])
+        elif t in prof["weak"]:
+            dbl.append(mon["name"])
+
+    lines = [f"<b>Cached Pokemon weak to {TYPE_EMOJI.get(t, '')} {t}:</b>\n"]
+    if quad:
+        lines.append("<b>4x Weak:</b> " + ", ".join(html.escape(n) for n in quad[:15]))
+    if dbl:
+        lines.append("<b>2x Weak:</b> " + ", ".join(html.escape(n) for n in dbl[:20]))
+    if not quad and not dbl:
+        lines.append("None found in cache yet.")
+    await message.answer("\n".join(lines))
+
+
 @dp.message(Command("natures"))
 async def cmd_natures(message: Message) -> None:
     await message.answer(NATURES_CHEATSHEET)
@@ -622,6 +690,23 @@ async def cmd_gstatus(message: Message) -> None:
     g = db.get_active_giveaway(message.chat.id)
     if not g:
         await message.answer("No active token giveaway in this chat right now.")
+        return
+    summary = db.get_ticket_summary(g["id"], prize_pct=95)
+    if summary and summary["sold"] > 0:
+        total = summary["total_tickets"]
+        sold = summary["sold"]
+        filled = round((sold / total) * 10) if total else 0
+        bar = "█" * filled + "░" * (10 - filled)
+        text = (
+            f"<b>Lottery #{g['id']} Status</b>\n"
+            f"<code>[{bar}]</code> <b>{sold} / {total} Sold</b>\n\n"
+            f"• Ticket Price: <b>{summary['price_each']:,}</b>\n"
+            f"• Collected: <b>{summary['collected']:,}</b>\n"
+            f"• Prize Pool (95%): <b>{summary['prize_pool']:,}</b> (50/30/20%)\n"
+            f"• Event Fund (5%): <b>{summary['fund_cut']:,}</b>\n"
+            f"• Remaining: <b>{summary['remaining']}</b>"
+        )
+        await message.answer(text)
         return
     await message.answer(render_giveaway_card(g), reply_markup=giveaway_keyboard(g["id"]))
 
