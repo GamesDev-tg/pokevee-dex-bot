@@ -57,8 +57,8 @@ def parse_pokevee_message(text: str) -> ParsedMessage:
             result.prize = int(prize_match.group("prize"))
         return result
 
-    # 3. Battle Started -> PIN silently & parse Pokemon/moves
-    if BATTLE_BEGINS_RE.search(text) and CURRENT_TURN_RE.search(text):
+    # 3. Active Battle (Start or Mid-Battle) -> PIN silently & parse Pokemon/moves
+    if CURRENT_TURN_RE.search(text) and (BATTLE_BEGINS_RE.search(text) or POKE_BLOCK_RE.search(text)):
         result.state = "battle_start"
 
     for m in POKE_BLOCK_RE.finditer(text):
