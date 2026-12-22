@@ -24,7 +24,7 @@ from aiogram.types import (
 from app.config import settings
 from app.db import Database, split_prize_pool, today_iso
 from app.parser import parse_pokevee_message
-from app.pokedex import PokedexService, derive_ev_variants, make_stat_bar, speed_tiers
+from app.pokedex import NATURES_CHEATSHEET, PokedexService, derive_ev_variants, make_stat_bar, speed_tiers, suggest_item
 from app.types_chart import COUNTER_MOVE_HINTS, TYPE_EMOJI, get_defensive_profile, normalize_type
 
 logging.basicConfig(level=logging.INFO)
@@ -111,6 +111,7 @@ def render_build_card(mon: dict) -> str:
         f"<b>Recommended EV Build</b>\n"
         f"• <b>EVs:</b> <code>{html.escape(mon['ev_spread'])}</code>\n"
         f"• <b>Nature:</b> {html.escape(mon['nature'])}\n"
+        f"• <b>Item:</b> {html.escape(suggest_item(mon['role']))}\n"
         f"• <b>Moveset:</b> {moves_note}\n\n"
         f"<b>Weaknesses:</b> {weak_line}"
     )
@@ -593,6 +594,11 @@ async def cmd_speed(message: Message) -> None:
     await message.answer(f"⚡ <b>Speed Check:</b> {html.escape(m1['name'])} vs {html.escape(m2['name'])}\n{verdict}")
 
 
+@dp.message(Command("natures"))
+async def cmd_natures(message: Message) -> None:
+    await message.answer(NATURES_CHEATSHEET)
+
+
 @dp.message(Command("rankings"))
 async def cmd_rankings(message: Message) -> None:
     is_group = message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
@@ -878,7 +884,7 @@ async def cmd_draw(message: Message, bot: Bot) -> None:
         s = lottery_res["summary"]
         medals = ["1st", "2nd", "3rd"]
         lines = [
-            f"🏆 <b>Lottery #{g['id']} Results!</b>",
+            f"<b>Lottery #{g['id']} Results</b>",
             f"Sold: <b>{s['sold']} / {s['total_tickets']}</b> · Collected: <b>{s['collected']:,}</b>",
             f"Prize Pool (95%): <b>{s['prize_pool']:,}</b> · Event Fund (5%): <b>{s['fund_cut']:,}</b>\n",
         ]
@@ -890,7 +896,14 @@ async def cmd_draw(message: Message, bot: Bot) -> None:
                 f"<b>{w['amount']:,}</b>"
             )
         msg = "\n".join(lines)
-        await message.answer(msg)
+        draw_msg = await message.answer(f"Drawing winning tickets from {s['sold']} entries...")
+        await asyncio.sleep(1.5)
+        try:
+            await draw_msg.edit_text("Shuffling ticket drum...")
+            await asyncio.sleep(1.5)
+            await draw_msg.edit_text(msg)
+        except Exception:
+            await message.answer(msg)
         await send_log(bot, msg)
         return
     await announce_draw(bot, message.chat.id, g["id"])

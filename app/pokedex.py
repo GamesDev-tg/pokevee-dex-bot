@@ -110,6 +110,36 @@ def make_stat_bar(value: int, max_ref: int = 150, width: int = 10) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
+def suggest_item(role: str) -> str:
+    r = role.lower()
+    if "fast physical" in r:
+        return "Choice Scarf / Life Orb / Focus Sash"
+    if "fast special" in r:
+        return "Choice Specs / Choice Scarf / Life Orb"
+    if "physical wall" in r:
+        return "Leftovers / Rocky Helmet / Heavy-Duty Boots"
+    if "special wall" in r:
+        return "Leftovers / Assault Vest / Heavy-Duty Boots"
+    if "trick room" in r:
+        return "Choice Band / Life Orb / Iron Ball"
+    if "mixed" in r:
+        return "Life Orb / Expert Belt"
+    if "breaker" in r or "attacker" in r:
+        return "Choice Band / Life Orb / Heavy-Duty Boots"
+    return "Leftovers / Life Orb"
+
+
+NATURES_CHEATSHEET = (
+    "<b>Pokemon Natures Cheatsheet</b>\n\n"
+    "<b>+Atk:</b> Lonely (-Def), Adamant (-SpA), Naughty (-SpD), Brave (-Spe)\n"
+    "<b>+Def:</b> Bold (-Atk), Impish (-SpA), Lax (-SpD), Relaxed (-Spe)\n"
+    "<b>+SpA:</b> Modest (-Atk), Mild (-Def), Rash (-SpD), Quiet (-Spe)\n"
+    "<b>+SpD:</b> Calm (-Atk), Gentle (-Def), Careful (-SpA), Sassy (-Spe)\n"
+    "<b>+Spe:</b> Timid (-Atk), Hasty (-Def), Jolly (-SpA), Naive (-SpD)\n"
+    "<b>Neutral:</b> Hardy, Docile, Serious, Bashful, Quirky"
+)
+
+
 class PokedexService:
     def __init__(self, db: Database) -> None:
         self.db = db
