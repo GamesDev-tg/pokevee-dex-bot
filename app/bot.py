@@ -704,7 +704,7 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         img_bytes = buf.read()
         b64_img = base64.b64encode(img_bytes).decode("ascii")
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={settings.gemini_api_key}"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={settings.gemini_api_key}"
         payload = {
             "contents": [
                 {
