@@ -678,6 +678,69 @@ async def cmd_natures(message: Message) -> None:
     await message.answer(NATURES_CHEATSHEET)
 
 
+@dp.message(Command("answer"))
+async def cmd_answer(message: Message, bot: Bot) -> None:
+    if not settings.gemini_api_key:
+        await message.answer("GEMINI_API_KEY is not configured yet. Add it in Render Environment to enable /answer.")
+        return
+    reply = message.reply_to_message
+    if not reply or not reply.photo:
+        await message.answer("Reply to a Pokemon photo with <code>/answer</code>.")
+        return
+
+    import base64
+    import httpx
+
+    try:
+        photo = reply.photo[-1]
+        tg_file = await bot.get_file(photo.file_id)
+        buf = await bot.download_file(tg_file.file_path)
+        img_bytes = buf.read()
+        b64_img = base64.b64encode(img_bytes).decode("ascii")
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key={settings.gemini_api_key}"
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {
+                            "text": (
+                                "Identify the Pokemon shown in this image (it may be a silhouette, "
+                                "shadow, or artwork). Reply with ONLY the Pokemon name, nothing else."
+                            )
+                        },
+                        {
+                            "inline_data": {
+                                "mime_type": "image/jpeg",
+                                "data": b64_img,
+                            }
+                        },
+                    ]
+                }
+            ]
+        }
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.post(url, json=payload)
+            if resp.status_code != 200:
+                await message.answer(f"Vision API error ({resp.status_code}). Check your GEMINI_API_KEY.")
+                return
+            data = resp.json()
+        name = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+            .strip()
+        )
+        if not name:
+            await message.answer("Could not identify the Pokemon from that image.")
+            return
+        await message.answer(f"Pokemon: <b>{html.escape(name)}</b>")
+    except Exception as exc:
+        logging.warning("/answer error: %s", exc)
+        await message.answer(f"Could not analyze photo: {html.escape(str(exc))}")
+
+
 @dp.message(Command("rankings"))
 async def cmd_rankings(message: Message) -> None:
     is_group = message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)

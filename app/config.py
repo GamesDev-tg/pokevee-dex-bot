@@ -23,5 +23,8 @@ class Settings(BaseSettings):
     webhook_secret: str = "pokevee-dex-webhook-secret"
     port: int = 8080
 
+    # Optional Gemini Vision API for /answer
+    gemini_api_key: str | None = None
+
 
 settings = Settings()
