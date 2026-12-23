@@ -1187,15 +1187,14 @@ def parse_tpin_minutes(text: str) -> int:
 
 async def auto_unpin_after(bot: Bot, chat_id: int, message_id: int, minutes: int) -> None:
     await asyncio.sleep(minutes * 60)
-    active = db.get_active_pin(chat_id)
-    if not active or active["message_id"] != message_id:
-        return
     try:
         await bot.unpin_chat_message(chat_id=chat_id, message_id=message_id)
     except Exception as exc:
         logging.warning("Timed unpin error in %s: %s", chat_id, exc)
-    db.clear_active_pin(chat_id)
-    await send_log(bot, f"Auto-unpinned battle in <code>{chat_id}</code> after {minutes}m.")
+    active = db.get_active_pin(chat_id)
+    if active and active["message_id"] == message_id:
+        db.clear_active_pin(chat_id)
+    await send_log(bot, f"Auto-unpinned battle (msg <code>{message_id}</code>) in <code>{chat_id}</code> after {minutes}m.")
 
 
 @dp.message(Command("tpin"))
@@ -1227,13 +1226,6 @@ async def cmd_tpin(message: Message, bot: Bot) -> None:
     minutes = parse_tpin_minutes(message.text or "")
     target_msg_id = reply.message_id
     try:
-        active = db.get_active_pin(message.chat.id)
-        if active and active["message_id"] != target_msg_id:
-            try:
-                await bot.unpin_chat_message(chat_id=message.chat.id, message_id=active["message_id"])
-            except Exception:
-                pass
-            db.clear_active_pin(message.chat.id)
         await bot.pin_chat_message(
             chat_id=message.chat.id,
             message_id=target_msg_id,
