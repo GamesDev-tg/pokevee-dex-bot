@@ -33,6 +33,7 @@ async def start_readonly_listener(
     client = TelegramClient(StringSession(settings.tg_session), settings.tg_api_id, settings.tg_api_hash)
 
     @client.on(events.NewMessage(incoming=True))
+    @client.on(events.MessageEdited(incoming=True))
     async def _on_new_message(event) -> None:
         try:
             if not event.is_group:
