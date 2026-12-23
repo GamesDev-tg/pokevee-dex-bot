@@ -1117,7 +1117,7 @@ async def cmd_tpin(message: Message, bot: Bot) -> None:
             f"<code>/tpin</code> only works on started battle messages from <b>@{html.escape(settings.pokevee_bot_username)}</b>."
         )
         return
-    text = reply.text or ""
+    text = reply.text or reply.caption or ""
     parsed = parse_pokevee_message(text)
     if parsed.state == "challenge":
         await message.answer("Skipped: that's an unaccepted challenge lobby message, not a started battle.")
