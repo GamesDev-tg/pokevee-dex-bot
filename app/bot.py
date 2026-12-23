@@ -704,7 +704,6 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         img_bytes = buf.read()
         b64_img = base64.b64encode(img_bytes).decode("ascii")
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={settings.gemini_api_key}"
         payload = {
             "contents": [
                 {
@@ -725,12 +724,20 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
                 }
             ]
         }
+        models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash"]
+        data = None
+        last_err = ""
         async with httpx.AsyncClient(timeout=15.0) as client:
-            resp = await client.post(url, json=payload)
-            if resp.status_code != 200:
-                await message.answer(f"Vision API error ({resp.status_code}). Check your GEMINI_API_KEY.")
-                return
-            data = resp.json()
+            for model in models_to_try:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.gemini_api_key}"
+                resp = await client.post(url, json=payload)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    break
+                last_err = f"{model}: HTTP {resp.status_code} — {resp.text[:160]}"
+        if data is None:
+            await message.answer(f"Vision API error:\n<code>{html.escape(last_err)}</code>")
+            return
         name = (
             data.get("candidates", [{}])[0]
             .get("content", {})
