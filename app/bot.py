@@ -1533,6 +1533,13 @@ async def main() -> None:
     asyncio.create_task(pin_timeout_loop(bot))
     asyncio.create_task(daily_backup_loop(bot))
 
+    from app.listener import start_readonly_listener
+
+    async def _on_live_battle(chat_id: int, msg_id: int, text: str) -> dict:
+        return await apply_battle_state(bot, chat_id, msg_id, text)
+
+    asyncio.create_task(start_readonly_listener(_on_live_battle))
+
     if settings.webhook_url:
         from aiohttp import web
         from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application

@@ -26,5 +26,10 @@ class Settings(BaseSettings):
     # Optional Gemini Vision API for /answer
     gemini_api_key: str | None = None
 
+    # Optional read-only Telethon listener (use a dedicated alt account)
+    tg_api_id: int | None = None
+    tg_api_hash: str | None = None
+    tg_session: str | None = None
+
 
 settings = Settings()
