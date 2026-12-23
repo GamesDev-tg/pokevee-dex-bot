@@ -31,6 +31,7 @@ async def start_readonly_listener(
 
     target_username = settings.pokevee_bot_username.lower()
     client = TelegramClient(StringSession(settings.tg_session), settings.tg_api_id, settings.tg_api_hash)
+    seen_active_pins: set[tuple[int, int]] = set()
 
     @client.on(events.NewMessage(incoming=True))
     @client.on(events.MessageEdited(incoming=True))
@@ -51,6 +52,13 @@ async def start_readonly_listener(
             parsed = parse_pokevee_message(text)
             if parsed.state not in ("battle_start", "battle_end"):
                 return
+            key = (event.chat_id, event.id)
+            if parsed.state == "battle_start":
+                if key in seen_active_pins:
+                    return
+                seen_active_pins.add(key)
+            elif parsed.state == "battle_end":
+                seen_active_pins.discard(key)
             await on_battle_message(event.chat_id, event.id, text)
         except Exception as exc:
             logger.warning("Listener message error: %s", exc)
