@@ -693,6 +693,12 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
 
     try:
         photo = reply.photo[-1]
+        cache_key = f"img_ans:{photo.file_unique_id}"
+        cached = db.get_setting(cache_key)
+        if cached:
+            await message.answer(f"Pokemon: <b>{html.escape(cached)}</b>")
+            return
+
         tg_file = await bot.get_file(photo.file_id)
         buf = await bot.download_file(tg_file.file_path)
         img_bytes = buf.read()
@@ -735,6 +741,7 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         if not name:
             await message.answer("Could not identify the Pokemon from that image.")
             return
+        db.set_setting(cache_key, name)
         await message.answer(f"Pokemon: <b>{html.escape(name)}</b>")
     except Exception as exc:
         logging.warning("/answer error: %s", exc)
