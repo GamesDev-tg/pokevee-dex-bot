@@ -1340,7 +1340,7 @@ async def handle_export_upload(message: Message, bot: Bot) -> None:
         if m.get("type") != "message":
             continue
         sender = str(m.get("from", "")).lower()
-        if settings.pokevee_bot_username.lower() not in sender and "pokevee" not in sender:
+        if settings.pokevee_bot_username.lower() not in sender and "pokevee" not in sender and "pokévee" not in sender:
             continue
         txt = m.get("text", "")
         if isinstance(txt, list):
