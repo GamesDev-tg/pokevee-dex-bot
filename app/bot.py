@@ -724,17 +724,37 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
                 }
             ]
         }
-        models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash-lite", "gemini-1.5-flash"]
+        models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
         data = None
         last_err = ""
         async with httpx.AsyncClient(timeout=15.0) as client:
+            # Dynamically discover available generateContent models for this API key
+            try:
+                list_resp = await client.get(
+                    f"https://generativelanguage.googleapis.com/v1beta/models?key={settings.gemini_api_key}"
+                )
+                if list_resp.status_code == 200:
+                    available = []
+                    for m in list_resp.json().get("models", []):
+                        methods = m.get("supportedGenerationMethods", [])
+                        mname = m.get("name", "").replace("models/", "")
+                        if "generateContent" in methods and "gemini" in mname and "embedding" not in mname:
+                            available.append(mname)
+                    if available:
+                        # Prefer flash models first
+                        flash = [m for m in available if "flash" in m]
+                        others = [m for m in available if "flash" not in m]
+                        models_to_try = (flash + others)[:5]
+            except Exception:
+                pass
+
             for model in models_to_try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.gemini_api_key}"
                 resp = await client.post(url, json=payload)
                 if resp.status_code == 200:
                     data = resp.json()
                     break
-                last_err = f"{model}: HTTP {resp.status_code} — {resp.text[:160]}"
+                last_err = f"{model}: HTTP {resp.status_code} — {resp.text[:180]}"
         if data is None:
             await message.answer(f"Vision API error:\n<code>{html.escape(last_err)}</code>")
             return
