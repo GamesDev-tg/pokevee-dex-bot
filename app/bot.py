@@ -1842,7 +1842,69 @@ async def main() -> None:
     async def _on_live_battle(chat_id: int, msg_id: int, text: str) -> dict:
         return await apply_battle_state(bot, chat_id, msg_id, text)
 
-    asyncio.create_task(start_readonly_listener(_on_live_battle))
+    async def _on_guess_photo(chat_id: int, msg_id: int, img_bytes: bytes, file_uid: str) -> None:
+        global _cached_gemini_model
+        if not settings.gemini_api_key:
+            return
+        cache_key = f"img_ans:{file_uid}"
+        cached = db.get_setting(cache_key)
+        if cached:
+            db.set_setting(f"last_img_key:{chat_id}", cache_key)
+            await bot.send_message(chat_id=chat_id, text=f"Pokemon: <b>{html.escape(cached)}</b>", reply_to_message_id=msg_id)
+            return
+
+        import base64
+        import httpx
+
+        try:
+            b64_img = base64.b64encode(img_bytes).decode("ascii")
+            payload = {
+                "contents": [
+                    {
+                        "parts": [
+                            {
+                                "text": (
+                                    "This is a 'Who's That Pokemon?' image. Ignore the red/blue background, "
+                                    "question mark, and Pokemon logo on the right. Look ONLY at the black "
+                                    "silhouette of the Pokemon on the left side. Carefully examine its ear "
+                                    "shape, head tuft/crest, body proportions, limbs, wings, and tail, and "
+                                    "compare against official Pokemon artwork (Gens 1-9). "
+                                    "Reply with ONLY the exact Pokemon name (no explanation, no punctuation)."
+                                )
+                            },
+                            {"inline_data": {"mime_type": "image/jpeg", "data": b64_img}},
+                        ]
+                    }
+                ],
+                "generationConfig": {"temperature": 0},
+            }
+            models_to_try = [_cached_gemini_model] if _cached_gemini_model else ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+            data = None
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                for model in models_to_try:
+                    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.gemini_api_key}"
+                    resp = await client.post(url, json=payload)
+                    if resp.status_code == 200:
+                        _cached_gemini_model = model
+                        data = resp.json()
+                        break
+            if not data:
+                return
+            name = (
+                data.get("candidates", [{}])[0]
+                .get("content", {})
+                .get("parts", [{}])[0]
+                .get("text", "")
+                .strip()
+            )
+            if name:
+                db.set_setting(cache_key, name)
+                db.set_setting(f"last_img_key:{chat_id}", cache_key)
+                await bot.send_message(chat_id=chat_id, text=f"Pokemon: <b>{html.escape(name)}</b>", reply_to_message_id=msg_id)
+        except Exception as exc:
+            logging.warning("Auto /guess error: %s", exc)
+
+    asyncio.create_task(start_readonly_listener(_on_live_battle, on_guess_photo=_on_guess_photo))
 
     if settings.webhook_url:
         from aiohttp import web

@@ -18,6 +18,8 @@ logger = logging.getLogger(__name__)
 
 async def start_readonly_listener(
     on_battle_message: Callable[[int, int, str], Awaitable[dict]],
+    on_guess_photo: Callable[[int, int, bytes, str], Awaitable[None]] | None = None,
+    guess_group_username: str = "pokeveeguess",
 ) -> None:
     if not (settings.tg_api_id and settings.tg_api_hash and settings.tg_session):
         logger.info("Read-only Telethon listener disabled (TG_API_ID / TG_API_HASH / TG_SESSION not set).")
@@ -50,6 +52,21 @@ async def start_readonly_listener(
             text = event.raw_text or ""
             if not text.strip():
                 return
+
+            # Auto-answer /guess silhouettes strictly in @PokeveeGuess (non-blocking)
+            if on_guess_photo and event.photo and "who's that pok" in text.lower():
+                try:
+                    chat = await event.get_chat()
+                    chat_username = (getattr(chat, "username", None) or "").lower()
+                    if chat_username == guess_group_username.lower():
+                        img_bytes = await event.download_media(file=bytes)
+                        file_uid = str(getattr(event.photo, "id", event.id))
+                        if img_bytes:
+                            asyncio.create_task(on_guess_photo(event.chat_id, event.id, img_bytes, file_uid))
+                except Exception as exc:
+                    logger.warning("Guess photo listener error: %s", exc)
+                return
+
             parsed = parse_pokevee_message(text)
             if parsed.state not in ("battle_start", "battle_end"):
                 return
