@@ -819,18 +819,20 @@ async def cmd_setanswer(message: Message) -> None:
         await message.answer("Admins only.")
         return
     reply = message.reply_to_message
-    if not reply or not reply.photo:
-        await message.answer("Reply to the Pokemon photo with <code>/setanswer Trubbish</code>")
-        return
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip():
-        await message.answer("Usage: reply to the photo with <code>/setanswer &lt;PokemonName&gt;</code>")
+        await message.answer("Usage: <code>/setanswer Trubbish</code> (reply to photo, or omit reply to fix the latest /answer)")
         return
     name = parts[1].strip().title()
-    photo = reply.photo[-1]
-    cache_key = f"img_ans:{photo.file_unique_id}"
+    if reply and reply.photo:
+        cache_key = f"img_ans:{reply.photo[-1].file_unique_id}"
+    else:
+        cache_key = db.get_setting(f"last_img_key:{message.chat.id}")
+        if not cache_key:
+            await message.answer("No recent /answer photo found in this chat. Reply to a photo with <code>/setanswer Trubbish</code>.")
+            return
     db.set_setting(cache_key, name)
-    await message.answer(f"Saved! This photo will now always answer: <b>{html.escape(name)}</b>")
+    await message.answer(f"Saved! Updated cached answer to: <b>{html.escape(name)}</b>")
 
 
 @dp.message(Command("answer"))
@@ -943,6 +945,7 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
             await message.answer("Could not identify the Pokemon from that image.")
             return
         db.set_setting(cache_key, name)
+        db.set_setting(f"last_img_key:{message.chat.id}", cache_key)
         await message.answer(f"Pokemon: <b>{html.escape(name)}</b>")
     except Exception as exc:
         logging.warning("/answer error: %s: %s", type(exc).__name__, exc)
