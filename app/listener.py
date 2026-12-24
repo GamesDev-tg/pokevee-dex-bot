@@ -53,16 +53,23 @@ async def start_readonly_listener(
             if not text.strip():
                 return
 
-            # Auto-answer /guess silhouettes strictly in @PokeveeGuess (non-blocking)
+            # Auto-answer /guess silhouettes strictly in Pokévee Guess Group (non-blocking)
             if on_guess_photo and event.photo and "who's that pok" in text.lower():
                 try:
                     chat = await event.get_chat()
                     chat_username = (getattr(chat, "username", None) or "").lower()
-                    if chat_username == guess_group_username.lower():
+                    chat_title = (getattr(chat, "title", None) or "").lower()
+                    if (
+                        chat_username == guess_group_username.lower()
+                        or "pokevee guess" in chat_title
+                        or "pokévee guess" in chat_title
+                    ):
                         img_bytes = await event.download_media(file=bytes)
                         file_uid = str(getattr(event.photo, "id", event.id))
                         if img_bytes:
                             asyncio.create_task(on_guess_photo(event.chat_id, event.id, img_bytes, file_uid))
+                    else:
+                        logger.info("Skipped /guess photo in chat title=%r username=%r", chat_title, chat_username)
                 except Exception as exc:
                     logger.warning("Guess photo listener error: %s", exc)
                 return
