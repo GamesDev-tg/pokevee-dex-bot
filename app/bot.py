@@ -27,8 +27,10 @@ from app.parser import parse_pokevee_message
 from app.pokedex import (
     NATURES_CHEATSHEET,
     PokedexService,
+    calc_final_stats,
     calc_stat,
     derive_ev_variants,
+    ev_priority_line,
     explain_ev_build,
     get_available_forms,
     make_stat_bar,
@@ -258,6 +260,21 @@ def ev_buttons(name: str) -> InlineKeyboardMarkup:
     )
 
 
+def render_final_stats_card(mon: dict) -> str:
+    fs100 = calc_final_stats(mon["stats"], mon["ev_spread"], mon["nature"], level=100)
+    fs50 = calc_final_stats(mon["stats"], mon["ev_spread"], mon["nature"], level=50)
+    labels = [("hp", "HP"), ("atk", "Atk"), ("def", "Def"), ("spa", "SpA"), ("spd", "SpD"), ("spe", "Spe")]
+    lines = [
+        f"<b>{html.escape(mon['name'])} — Final Stats (31 IVs)</b>",
+        f"EVs: <code>{html.escape(mon['ev_spread'])}</code> · {html.escape(mon['nature'])}",
+        f"Train first: <code>{html.escape(ev_priority_line(mon['ev_spread']))}</code>\n",
+        "<code>Stat   Lv.50  Lv.100</code>",
+    ]
+    for k, lbl in labels:
+        lines.append(f"<code>{lbl:<5}  {fs50[k]:>5}  {fs100[k]:>6}</code>")
+    return "\n".join(lines)
+
+
 def build_buttons(name: str) -> InlineKeyboardMarkup:
     key = name.lower().replace(" ", "_")
     rows = [
@@ -266,6 +283,7 @@ def build_buttons(name: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="Speed Tiers", callback_data=f"spd:{key}"),
         ],
         [
+            InlineKeyboardButton(text="Final Stats", callback_data=f"fst:{key}"),
             InlineKeyboardButton(text="More EV / Nature Builds", callback_data=f"evs:{key}"),
         ],
     ]
@@ -687,6 +705,50 @@ async def cmd_weakto(message: Message) -> None:
     await message.answer("\n".join(lines))
 
 
+@dp.message(Command("tutorial"))
+async def cmd_tutorial(message: Message) -> None:
+    await message.answer(
+        f"<b>Pokevee Dex (@{html.escape(settings.bot_username)}) — Quick Tutorial</b>\n\n"
+        "<b>1. Builds, Final Stats &amp; Forms</b>\n"
+        "• <code>/build charizard</code> — Stats, EV spread, Nature &amp; Item\n"
+        "• Tap <b>Final Stats</b> for exact Lv.50 / Lv.100 numbers\n"
+        "• <code>/build arceus fire</code> or <code>/build mega charizard x</code>\n"
+        "• Tap <b>Forms</b> to switch between all 18 Arceus types, Megas &amp; regional forms\n\n"
+        "<b>2. Counters &amp; Comparisons</b>\n"
+        "• <code>/counter garchomp</code> — 4x/2x weaknesses &amp; top counters\n"
+        "• <code>/compare charizard garchomp</code> — Side-by-side stat &amp; speed duel\n"
+        "• <code>/weakto ice</code> — Find cached Pokemon weak to a type\n"
+        "• <code>/natures</code> — Full natures cheatsheet\n\n"
+        "<b>3. Battles &amp; Group Tools</b>\n"
+        "• <code>/tpin 10m</code> — Timed silent pin on a @Pokeveebot battle (1-20m)\n"
+        "• <code>/unpin</code> — Unpin active battle anytime\n"
+        "• <code>/answer</code> — Reply to a /guess silhouette to identify it\n"
+        "• <code>/gstatus</code> &amp; <code>/fund</code> — Live 95/5 lottery &amp; event fund"
+    )
+
+
+@dp.message(Command("stats"))
+async def cmd_stats(message: Message) -> None:
+    cached_mons = len(db.get_all_pokemon())
+    with db._conn() as conn:
+        battles = int(conn.execute("SELECT COUNT(*) FROM battle_logs").fetchone()[0])
+        moves = int(conn.execute("SELECT COUNT(*) FROM synced_moves").fetchone()[0])
+        top_moves = conn.execute(
+            "SELECT name, move_type, seen_count FROM synced_moves ORDER BY seen_count DESC LIMIT 5"
+        ).fetchall()
+    lines = [
+        "<b>Pokevee Dex Meta Stats</b>",
+        f"• Cached Pokemon: <b>{cached_mons}</b>",
+        f"• Synced Battles: <b>{battles}</b>",
+        f"• Synced Moves: <b>{moves}</b>",
+    ]
+    if top_moves:
+        lines.append("\n<b>Top Synced Moves:</b>")
+        for m in top_moves:
+            lines.append(f"• {html.escape(m['name'])} [{html.escape(m['move_type'])}] — {m['seen_count']}x")
+    await message.answer("\n".join(lines))
+
+
 @dp.message(Command("natures"))
 async def cmd_natures(message: Message) -> None:
     await message.answer(NATURES_CHEATSHEET)
@@ -970,19 +1032,38 @@ async def cmd_export(message: Message) -> None:
 # ---- Giveaway Commands (Owner + Promoted Bot Admins) ----
 @dp.message(Command("giveaway"))
 async def cmd_giveaway(message: Message, bot: Bot) -> None:
-    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+    if not message.from_user:
+        return
+    if not db.is_bot_admin(message.from_user.id):
+        await message.answer("Admins only. Use <code>/gstatus</code> to check the active lottery.")
         return
     parts = (message.text or "").split()[1:]
     if len(parts) < 2 or not parts[0].isdigit() or not parts[1].isdigit():
-        await message.answer("Usage: <code>/giveaway &lt;tokens&gt; &lt;pearls_each&gt;</code>\nExample: <code>/giveaway 100 100</code>")
+        await message.answer(
+            "Usage: <code>/giveaway &lt;tickets&gt; &lt;price_each&gt;</code>\n"
+            "Example: <code>/giveaway 100 100</code>\n"
+            "Then reply to a player with <code>/sell 5</code> after verifying deposit."
+        )
         return
     tokens, pearls_each = int(parts[0]), int(parts[1])
     if tokens <= 0 or pearls_each <= 0:
-        await message.answer("Both tokens and pearls per token must be positive numbers.")
+        await message.answer("Both tickets and price per ticket must be positive numbers.")
         return
-    g = db.create_giveaway(message.chat.id, message.from_user.id, tokens, pearls_each)
-    await message.answer(render_giveaway_card(g), reply_markup=giveaway_keyboard(g["id"]))
-    await send_log(bot, f"🎉 Giveaway started in <code>{message.chat.id}</code>: {tokens:,} tokens @ {pearls_each:,} pearls each.")
+    try:
+        g = db.create_giveaway(message.chat.id, message.from_user.id, tokens, pearls_each)
+    except Exception as exc:
+        logging.warning("create_giveaway error: %s", exc)
+        await message.answer(f"Could not start lottery: <code>{html.escape(str(exc))}</code>")
+        await send_log(bot, f"Giveaway creation failed in <code>{message.chat.id}</code>: {html.escape(str(exc))}")
+        return
+    await message.answer(
+        f"<b>Lottery #{g['id']} Started!</b>\n"
+        f"• Total Tickets: <b>{tokens:,}</b> @ <b>{pearls_each:,}</b> each\n"
+        f"• Split: <b>95% Prize Pool</b> (50/30/20%) · <b>5% Event Fund</b>\n\n"
+        "Assign tickets after verifying PD deposit:\n"
+        "Reply to player: <code>/sell 5</code> or <code>/sell &lt;user_id&gt; 5</code>"
+    )
+    await send_log(bot, f"Lottery #{g['id']} started in <code>{message.chat.id}</code>: {tokens:,} tickets @ {pearls_each:,} each.")
 
 
 @dp.message(Command("settokens"))
@@ -1518,6 +1599,15 @@ async def cb_forms(callback: CallbackQuery) -> None:
             f"<b>Select a form for {html.escape(base.title())}:</b>",
             reply_markup=kb,
         )
+    await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("fst:"))
+async def cb_final_stats(callback: CallbackQuery) -> None:
+    name = callback.data.split(":", 1)[1].replace("_", " ")
+    mon = await dex.get_pokemon(name)
+    if mon:
+        await edit_pokemon_card(callback, mon, render_final_stats_card(mon), ev_buttons(mon["name"]))
     await callback.answer()
 
 

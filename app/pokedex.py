@@ -255,6 +255,45 @@ def calc_stat(base: int, level: int, iv: int = 31, ev: int = 0, nature_mult: flo
     return math.floor(raw * nature_mult)
 
 
+NATURE_MODS: dict[str, tuple[str | None, str | None]] = {
+    "lonely": ("atk", "def"), "adamant": ("atk", "spa"), "naughty": ("atk", "spd"), "brave": ("atk", "spe"),
+    "bold": ("def", "atk"), "impish": ("def", "spa"), "lax": ("def", "spd"), "relaxed": ("def", "spe"),
+    "modest": ("spa", "atk"), "mild": ("spa", "def"), "rash": ("spa", "spd"), "quiet": ("spa", "spe"),
+    "calm": ("spd", "atk"), "gentle": ("spd", "def"), "careful": ("spd", "spa"), "sassy": ("spd", "spe"),
+    "timid": ("spe", "atk"), "hasty": ("spe", "def"), "jolly": ("spe", "spa"), "naive": ("spe", "spd"),
+}
+
+
+def parse_ev_spread(ev_spread: str) -> dict[str, int]:
+    evs = {"hp": 0, "atk": 0, "def": 0, "spa": 0, "spd": 0, "spe": 0}
+    for part in ev_spread.split("/"):
+        tokens = part.strip().split()
+        if len(tokens) == 2 and tokens[0].isdigit():
+            val = int(tokens[0])
+            stat = tokens[1].lower()
+            if stat in evs:
+                evs[stat] = min(252, val)
+    return evs
+
+
+def calc_final_stats(stats: dict[str, int], ev_spread: str, nature: str, level: int = 100) -> dict[str, int]:
+    evs = parse_ev_spread(ev_spread)
+    nat_name = nature.strip().split()[0].lower() if nature else ""
+    inc, dec = NATURE_MODS.get(nat_name, (None, None))
+    out: dict[str, int] = {}
+    for k in ("hp", "atk", "def", "spa", "spd", "spe"):
+        mult = 1.1 if k == inc else (0.9 if k == dec else 1.0)
+        out[k] = calc_stat(stats[k], level, iv=31, ev=evs[k], nature_mult=mult, is_hp=(k == "hp"))
+    return out
+
+
+def ev_priority_line(ev_spread: str) -> str:
+    evs = parse_ev_spread(ev_spread)
+    labels = {"hp": "HP", "atk": "Atk", "def": "Def", "spa": "SpA", "spd": "SpD", "spe": "Spe"}
+    ordered = sorted([(v, labels[k]) for k, v in evs.items() if v > 0], reverse=True)
+    return " -> ".join(f"{v} {lbl}" for v, lbl in ordered) if ordered else "None"
+
+
 def speed_tiers(base_spe: int, level: int = 100) -> dict[str, int]:
     neutral_0 = calc_stat(base_spe, level, iv=31, ev=0, nature_mult=1.0)
     neutral_252 = calc_stat(base_spe, level, iv=31, ev=252, nature_mult=1.0)
