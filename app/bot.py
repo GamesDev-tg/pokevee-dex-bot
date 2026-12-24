@@ -762,7 +762,7 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         models_to_try = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
         data = None
         last_err = ""
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             if _cached_gemini_model:
                 models_to_try = [_cached_gemini_model]
             else:
@@ -817,8 +817,9 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         db.set_setting(cache_key, name)
         await message.answer(f"Pokemon: <b>{html.escape(name)}</b>")
     except Exception as exc:
-        logging.warning("/answer error: %s", exc)
-        await message.answer(f"Could not analyze photo: {html.escape(str(exc))}")
+        logging.warning("/answer error: %s: %s", type(exc).__name__, exc)
+        detail = str(exc).strip() or type(exc).__name__
+        await message.answer(f"Could not analyze photo: {html.escape(detail)}")
 
 
 @dp.message(Command("rankings"))
