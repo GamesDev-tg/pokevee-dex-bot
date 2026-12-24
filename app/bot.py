@@ -705,6 +705,46 @@ async def cmd_weakto(message: Message) -> None:
     await message.answer("\n".join(lines))
 
 
+@dp.message(Command("strongto"))
+async def cmd_strongto(message: Message) -> None:
+    parts = (message.text or "").split()[1:]
+    if not parts or len(parts) > 2:
+        await message.answer("Usage: <code>/strongto Fire</code> or <code>/strongto Fire Ground</code>")
+        return
+    req_types = []
+    for p in parts:
+        nt = normalize_type(p)
+        if not nt:
+            await message.answer(f"Unknown type: <b>{html.escape(p)}</b>")
+            return
+        req_types.append(nt)
+
+    immune, qres, res = [], [], []
+    for mon in db.get_all_pokemon():
+        prof = get_defensive_profile(mon["types"])
+        all_res = set(prof["immune"]) | set(prof["quad_resist"]) | set(prof["resist"])
+        if not all(t in all_res for t in req_types):
+            continue
+        if all(t in prof["immune"] for t in req_types):
+            immune.append(mon["name"])
+        elif any(t in prof["quad_resist"] for t in req_types):
+            qres.append(mon["name"])
+        else:
+            res.append(mon["name"])
+
+    label = " + ".join(f"{TYPE_EMOJI.get(t, '')} {t}" for t in req_types)
+    lines = [f"<b>Cached Pokemon strong vs {label}:</b>\n"]
+    if immune:
+        lines.append("<b>Immune (0x):</b> " + ", ".join(html.escape(n) for n in immune[:15]))
+    if qres:
+        lines.append("<b>4x Resist (1/4x):</b> " + ", ".join(html.escape(n) for n in qres[:15]))
+    if res:
+        lines.append("<b>Resist (1/2x):</b> " + ", ".join(html.escape(n) for n in res[:20]))
+    if not immune and not qres and not res:
+        lines.append("None found in cache yet.")
+    await message.answer("\n".join(lines))
+
+
 @dp.message(Command("tutorial"))
 async def cmd_tutorial(message: Message) -> None:
     await message.answer(
