@@ -678,8 +678,22 @@ async def cmd_natures(message: Message) -> None:
     await message.answer(NATURES_CHEATSHEET)
 
 
+_cached_gemini_model: str | None = None
+
+
+@dp.message(Command("resetanswers"))
+async def cmd_resetanswers(message: Message) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        return
+    with db._conn() as conn:
+        cur = conn.execute("DELETE FROM bot_settings WHERE key LIKE ?", ("img_ans:%",))
+        conn.commit()
+    await message.answer(f"Cleared <b>{cur.rowcount}</b> cached /answer entries.")
+
+
 @dp.message(Command("answer"))
 async def cmd_answer(message: Message, bot: Bot) -> None:
+    global _cached_gemini_model
     if not settings.gemini_api_key:
         await message.answer("GEMINI_API_KEY is not configured yet. Add it in Render Environment to enable /answer.")
         return
@@ -734,39 +748,42 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         models_to_try = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
         data = None
         last_err = ""
-        async with httpx.AsyncClient(timeout=20.0) as client:
-            # Dynamically discover available generateContent models for this API key
-            try:
-                list_resp = await client.get(
-                    f"https://generativelanguage.googleapis.com/v1beta/models?key={settings.gemini_api_key}"
-                )
-                if list_resp.status_code == 200:
-                    available = set()
-                    for m in list_resp.json().get("models", []):
-                        methods = m.get("supportedGenerationMethods", [])
-                        mname = m.get("name", "").replace("models/", "")
-                        if "generateContent" in methods and "gemini" in mname and "embedding" not in mname:
-                            available.add(mname)
-                    if available:
-                        preferred = [
-                            "gemini-2.5-flash",
-                            "gemini-2.5-pro",
-                            "gemini-2.0-flash",
-                            "gemini-2.5-flash-lite",
-                        ]
-                        ordered = [m for m in preferred if m in available]
-                        for m in sorted(available):
-                            if m not in ordered and "flash" in m and "tts" not in m and "image" not in m:
-                                ordered.append(m)
-                        if ordered:
-                            models_to_try = ordered[:5]
-            except Exception:
-                pass
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            if _cached_gemini_model:
+                models_to_try = [_cached_gemini_model]
+            else:
+                try:
+                    list_resp = await client.get(
+                        f"https://generativelanguage.googleapis.com/v1beta/models?key={settings.gemini_api_key}"
+                    )
+                    if list_resp.status_code == 200:
+                        available = set()
+                        for m in list_resp.json().get("models", []):
+                            methods = m.get("supportedGenerationMethods", [])
+                            mname = m.get("name", "").replace("models/", "")
+                            if "generateContent" in methods and "gemini" in mname and "embedding" not in mname:
+                                available.add(mname)
+                        if available:
+                            preferred = [
+                                "gemini-2.5-flash",
+                                "gemini-2.5-pro",
+                                "gemini-2.0-flash",
+                                "gemini-2.5-flash-lite",
+                            ]
+                            ordered = [m for m in preferred if m in available]
+                            for m in sorted(available):
+                                if m not in ordered and "flash" in m and "tts" not in m and "image" not in m:
+                                    ordered.append(m)
+                            if ordered:
+                                models_to_try = ordered[:5]
+                except Exception:
+                    pass
 
             for model in models_to_try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.gemini_api_key}"
                 resp = await client.post(url, json=payload)
                 if resp.status_code == 200:
+                    _cached_gemini_model = model
                     data = resp.json()
                     break
                 last_err = f"{model}: HTTP {resp.status_code} — {resp.text[:180]}"
