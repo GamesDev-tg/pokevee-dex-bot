@@ -477,6 +477,7 @@ def help_buttons(user_id: int | None, is_admin_view: bool = False) -> InlineKeyb
         if is_privileged:
             btn_row.append(InlineKeyboardButton(text="🛡️ Admin Help", callback_data="help:admin"))
         rows.append(btn_row)
+    rows.append([InlineKeyboardButton(text="Add to Your Group", url=f"https://t.me/{settings.bot_username}?startgroup=true")])
     rows.append([InlineKeyboardButton(text="💬 Support Group", url="https://t.me/pokeveedex")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -486,6 +487,12 @@ async def cmd_start(message: Message, bot: Bot) -> None:
     user = message.from_user
     uid = user.id if user else None
     if user:
+        try:
+            db.record_user(user.id, user.username, user.full_name)
+            if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+                db.record_chat(message.chat.id, message.chat.title, str(message.chat.type))
+        except Exception as exc:
+            logging.warning("record_user/chat error: %s", exc)
         uname = f"@{user.username}" if user.username else "no username"
         await send_log(
             bot,
@@ -770,6 +777,25 @@ async def cmd_tutorial(message: Message) -> None:
         "• <code>/unpin</code> — Unpin active battle anytime\n"
         "• <code>/answer</code> — Reply to a /guess silhouette to identify it\n"
         "• <code>/gstatus</code> &amp; <code>/fund</code> — Live 99/1 lottery &amp; event fund"
+    )
+
+
+@dp.message(Command("botstats"))
+async def cmd_botstats(message: Message) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        await message.answer("Owner only.")
+        return
+    st = db.get_bot_stats()
+    await message.answer(
+        f"<b>Pokevee Dex (@{html.escape(settings.bot_username)}) — Bot Analytics</b>\n\n"
+        f"• Registered Users: <b>{st['total_users']:,}</b> (+{st['new_today']} today)\n"
+        f"• Groups Added: <b>{st['total_chats']:,}</b>\n"
+        f"• Cached Pokemon: <b>{st['total_pokemon']:,}</b>\n"
+        f"• Synced Battles: <b>{st['total_battles']:,}</b>\n"
+        f"• Synced Moves: <b>{st['total_moves']:,}</b>\n"
+        f"• Cached /answer Photos: <b>{st['cached_answers']:,}</b>\n"
+        f"• Total Lotteries: <b>{st['total_lotteries']:,}</b>\n"
+        f"• Event Fund (1%): <b>{st['fund_balance']:,}</b>"
     )
 
 

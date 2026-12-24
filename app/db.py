@@ -229,6 +229,20 @@ class Database:
                     note TEXT NOT NULL,
                     created_at TEXT NOT NULL
                 )""",
+                """CREATE TABLE IF NOT EXISTS bot_users (
+                    user_id BIGINT PRIMARY KEY,
+                    username TEXT,
+                    full_name TEXT NOT NULL,
+                    first_seen TEXT NOT NULL,
+                    last_seen TEXT NOT NULL
+                )""",
+                """CREATE TABLE IF NOT EXISTS bot_chats (
+                    chat_id BIGINT PRIMARY KEY,
+                    title TEXT,
+                    chat_type TEXT NOT NULL,
+                    first_seen TEXT NOT NULL,
+                    last_seen TEXT NOT NULL
+                )""",
             ]
             with self._conn() as conn:
                 for stmt in stmts:
@@ -338,6 +352,22 @@ class Database:
                     amount INTEGER NOT NULL,
                     note TEXT NOT NULL,
                     created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS bot_users (
+                    user_id INTEGER PRIMARY KEY,
+                    username TEXT,
+                    full_name TEXT NOT NULL,
+                    first_seen TEXT NOT NULL,
+                    last_seen TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS bot_chats (
+                    chat_id INTEGER PRIMARY KEY,
+                    title TEXT,
+                    chat_type TEXT NOT NULL,
+                    first_seen TEXT NOT NULL,
+                    last_seen TEXT NOT NULL
                 );
                 """
             )
@@ -802,6 +832,67 @@ class Database:
         with self._conn() as conn:
             row = conn.execute("SELECT COALESCE(SUM(amount), 0) FROM event_fund_ledger").fetchone()
         return int(row[0]) if row else 0
+
+    # ---- Bot Analytics (Users & Groups) ----
+    def record_user(self, user_id: int, username: str | None, full_name: str) -> None:
+        ts = now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_users (user_id, username, full_name, first_seen, last_seen)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    username = excluded.username,
+                    full_name = excluded.full_name,
+                    last_seen = excluded.last_seen
+                """,
+                (user_id, username, full_name, ts, ts),
+            )
+            conn.commit()
+
+    def record_chat(self, chat_id: int, title: str | None, chat_type: str) -> None:
+        ts = now_iso()
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO bot_chats (chat_id, title, chat_type, first_seen, last_seen)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(chat_id) DO UPDATE SET
+                    title = excluded.title,
+                    chat_type = excluded.chat_type,
+                    last_seen = excluded.last_seen
+                """,
+                (chat_id, title or "", chat_type, ts, ts),
+            )
+            conn.commit()
+
+    def get_bot_stats(self) -> dict:
+        today = today_iso()
+        with self._conn() as conn:
+            total_users = int(conn.execute("SELECT COUNT(*) FROM bot_users").fetchone()[0])
+            new_today = int(
+                conn.execute("SELECT COUNT(*) FROM bot_users WHERE first_seen LIKE ?", (f"{today}%",)).fetchone()[0]
+            )
+            total_chats = int(conn.execute("SELECT COUNT(*) FROM bot_chats").fetchone()[0])
+            total_pokemon = int(conn.execute("SELECT COUNT(*) FROM pokemon_cache").fetchone()[0])
+            total_battles = int(conn.execute("SELECT COUNT(*) FROM battle_logs").fetchone()[0])
+            total_moves = int(conn.execute("SELECT COUNT(*) FROM synced_moves").fetchone()[0])
+            cached_answers = int(
+                conn.execute("SELECT COUNT(*) FROM bot_settings WHERE key LIKE ?", ("img_ans:%",)).fetchone()[0]
+            )
+            total_lotteries = int(conn.execute("SELECT COUNT(*) FROM giveaways").fetchone()[0])
+            fund_balance = int(conn.execute("SELECT COALESCE(SUM(amount), 0) FROM event_fund_ledger").fetchone()[0])
+        return {
+            "total_users": total_users,
+            "new_today": new_today,
+            "total_chats": total_chats,
+            "total_pokemon": total_pokemon,
+            "total_battles": total_battles,
+            "total_moves": total_moves,
+            "cached_answers": cached_answers,
+            "total_lotteries": total_lotteries,
+            "fund_balance": fund_balance,
+        }
 
     # ---- Export & Daily Backup ----
     def export_all_to_files(self, out_dir: str = "/app/data/exports") -> tuple[Path, Path, Path | None]:
