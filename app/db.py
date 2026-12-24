@@ -45,8 +45,9 @@ class _PgRow(dict):
 
 
 class _PgCursor:
-    def __init__(self, cur) -> None:
+    def __init__(self, cur, lastrowid: int | None = None) -> None:
         self._cur = cur
+        self.lastrowid = lastrowid
 
     @property
     def rowcount(self) -> int:
@@ -95,7 +96,18 @@ class _PgConn:
 
     def execute(self, sql: str, params=()):
         cur = self._conn.cursor()
-        cur.execute(self._translate(sql), params)
+        translated = self._translate(sql)
+        needs_id = (
+            ("INSERT INTO giveaways" in translated or "INSERT INTO pokevee_messages" in translated)
+            and "RETURNING" not in translated.upper()
+        )
+        if needs_id:
+            translated = translated.rstrip().rstrip(";") + " RETURNING id"
+            cur.execute(translated, params)
+            row = cur.fetchone()
+            rid = int(row["id"]) if isinstance(row, dict) and "id" in row else (int(row[0]) if row else None)
+            return _PgCursor(cur, lastrowid=rid)
+        cur.execute(translated, params)
         return _PgCursor(cur)
 
     def commit(self) -> None:
