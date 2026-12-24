@@ -927,7 +927,7 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
                     ]
                 }
             ],
-            "generationConfig": {"temperature": 0},
+            "generationConfig": {"temperature": 0, "thinkingConfig": {"thinkingBudget": 0}},
         }
         models_to_try = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
         data = None
@@ -1876,7 +1876,7 @@ async def main() -> None:
                         ]
                     }
                 ],
-                "generationConfig": {"temperature": 0},
+                "generationConfig": {"temperature": 0, "thinkingConfig": {"thinkingBudget": 0}},
             }
             models_to_try = [_cached_gemini_model] if _cached_gemini_model else ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
             data = None
