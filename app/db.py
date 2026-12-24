@@ -715,7 +715,7 @@ class Database:
             conn.commit()
             return assigned
 
-    def get_ticket_summary(self, giveaway_id: int, prize_pct: int = 95) -> dict:
+    def get_ticket_summary(self, giveaway_id: int, prize_pct: int = 99) -> dict:
         with self._conn() as conn:
             g = conn.execute("SELECT * FROM giveaways WHERE id = ?", (giveaway_id,)).fetchone()
             if not g:
@@ -740,7 +740,7 @@ class Database:
                 "fund_cut": fund_cut,
             }
 
-    def draw_lottery_winners(self, giveaway_id: int, prize_pct: int = 95) -> dict | None:
+    def draw_lottery_winners(self, giveaway_id: int, prize_pct: int = 99) -> dict | None:
         with self._conn() as conn:
             tickets = conn.execute(
                 "SELECT ticket_no, user_id, username, full_name FROM lottery_tickets WHERE giveaway_id = ?",

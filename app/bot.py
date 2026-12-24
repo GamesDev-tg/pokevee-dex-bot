@@ -451,7 +451,7 @@ def admin_help_text() -> str:
         "• <code>/sell &lt;count&gt;</code> (reply) or <code>/sell &lt;user_id&gt; &lt;count&gt;</code> — Assign tickets\n"
         "• <code>/settokens &lt;amount&gt;</code> / <code>/addtokens &lt;+n|-n&gt;</code> — Adjust total tickets\n"
         "• <code>/setprice &lt;price_each&gt;</code> — Adjust price per ticket\n"
-        "• <code>/draw</code> — Animated 3-winner draw (95% Prize Pool / 5% Event Fund)\n"
+        "• <code>/draw</code> — Animated 3-winner draw (99% Prize Pool / 1% Event Fund)\n"
         "• <code>/cancelgiveaway</code> — Cancel active lottery/giveaway\n"
         "• <code>/fund</code> — Check Event / Mini-Game Fund balance\n\n"
         "<b>Owner Only:</b>\n"
@@ -763,7 +763,7 @@ async def cmd_tutorial(message: Message) -> None:
         "• <code>/tpin 10m</code> — Timed silent pin on a @Pokeveebot battle (1-20m)\n"
         "• <code>/unpin</code> — Unpin active battle anytime\n"
         "• <code>/answer</code> — Reply to a /guess silhouette to identify it\n"
-        "• <code>/gstatus</code> &amp; <code>/fund</code> — Live 95/5 lottery &amp; event fund"
+        "• <code>/gstatus</code> &amp; <code>/fund</code> — Live 99/1 lottery &amp; event fund"
     )
 
 
@@ -948,7 +948,7 @@ async def cmd_gstatus(message: Message) -> None:
     if not g:
         await message.answer("No active token giveaway in this chat right now.")
         return
-    summary = db.get_ticket_summary(g["id"], prize_pct=95)
+    summary = db.get_ticket_summary(g["id"], prize_pct=99)
     if summary and summary["sold"] > 0:
         total = summary["total_tickets"]
         sold = summary["sold"]
@@ -959,8 +959,8 @@ async def cmd_gstatus(message: Message) -> None:
             f"<code>[{bar}]</code> <b>{sold} / {total} Sold</b>\n\n"
             f"• Ticket Price: <b>{summary['price_each']:,}</b>\n"
             f"• Collected: <b>{summary['collected']:,}</b>\n"
-            f"• Prize Pool (95%): <b>{summary['prize_pool']:,}</b> (50/30/20%)\n"
-            f"• Event Fund (5%): <b>{summary['fund_cut']:,}</b>\n"
+            f"• Prize Pool (99%): <b>{summary['prize_pool']:,}</b> (50/30/20%)\n"
+            f"• Event Fund (1%): <b>{summary['fund_cut']:,}</b>\n"
             f"• Remaining: <b>{summary['remaining']}</b>"
         )
         await message.answer(text)
@@ -1099,7 +1099,7 @@ async def cmd_giveaway(message: Message, bot: Bot) -> None:
     await message.answer(
         f"<b>Lottery #{g['id']} Started!</b>\n"
         f"• Total Tickets: <b>{tokens:,}</b> @ <b>{pearls_each:,}</b> each\n"
-        f"• Split: <b>95% Prize Pool</b> (50/30/20%) · <b>5% Event Fund</b>\n\n"
+        f"• Split: <b>99% Prize Pool</b> (50/30/20%) · <b>1% Event Fund</b>\n\n"
         "Assign tickets after verifying PD deposit:\n"
         "Reply to player: <code>/sell 5</code> or <code>/sell &lt;user_id&gt; 5</code>"
     )
@@ -1204,17 +1204,17 @@ async def cmd_sell(message: Message, bot: Bot) -> None:
 
     tickets = db.assign_tickets(g["id"], target_id, target_username, target_name, count, message.from_user.id)
     if not tickets:
-        summary = db.get_ticket_summary(g["id"], prize_pct=95)
+        summary = db.get_ticket_summary(g["id"], prize_pct=99)
         await message.answer(f"Not enough tickets remaining. Remaining: <b>{summary.get('remaining', 0)}</b>.")
         return
 
-    summary = db.get_ticket_summary(g["id"], prize_pct=95)
+    summary = db.get_ticket_summary(g["id"], prize_pct=99)
     t_range = f"#{tickets[0]}" if len(tickets) == 1 else f"#{tickets[0]}–#{tickets[-1]}"
     await message.answer(
         f"✅ Assigned <b>{len(tickets)}</b> ticket(s) (<code>{t_range}</code>) to <b>{html.escape(target_name)}</b>.\n"
         f"• Sold: <b>{summary['sold']} / {summary['total_tickets']}</b>\n"
         f"• Collected: <b>{summary['collected']:,}</b>\n"
-        f"• Prize Pool (95%): <b>{summary['prize_pool']:,}</b> · Event Fund (5%): <b>{summary['fund_cut']:,}</b>"
+        f"• Prize Pool (99%): <b>{summary['prize_pool']:,}</b> · Event Fund (1%): <b>{summary['fund_cut']:,}</b>"
     )
     await send_log(
         bot,
@@ -1228,7 +1228,7 @@ async def cmd_fund(message: Message) -> None:
     bal = db.get_event_fund_balance()
     await message.answer(
         f"🏦 <b>Community Event / Mini-Game Fund</b>\n"
-        f"Balance: <b>{bal:,}</b> (from 5% of completed lotteries)"
+        f"Balance: <b>{bal:,}</b> (from 1% of completed lotteries)"
     )
 
 
@@ -1240,14 +1240,14 @@ async def cmd_draw(message: Message, bot: Bot) -> None:
     if not g:
         await message.answer("No active giveaway to draw.")
         return
-    lottery_res = db.draw_lottery_winners(g["id"], prize_pct=95)
+    lottery_res = db.draw_lottery_winners(g["id"], prize_pct=99)
     if lottery_res:
         s = lottery_res["summary"]
         medals = ["1st", "2nd", "3rd"]
         lines = [
             f"<b>Lottery #{g['id']} Results</b>",
             f"Sold: <b>{s['sold']} / {s['total_tickets']}</b> · Collected: <b>{s['collected']:,}</b>",
-            f"Prize Pool (95%): <b>{s['prize_pool']:,}</b> · Event Fund (5%): <b>{s['fund_cut']:,}</b>\n",
+            f"Prize Pool (99%): <b>{s['prize_pool']:,}</b> · Event Fund (1%): <b>{s['fund_cut']:,}</b>\n",
         ]
         for w in lottery_res["winners"]:
             label = f"@{w['username']}" if w["username"] else w["full_name"]
