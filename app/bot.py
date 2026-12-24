@@ -1241,16 +1241,24 @@ async def cmd_fund(message: Message) -> None:
 @dp.message(Command("drawguide"))
 async def cmd_drawguide(message: Message) -> None:
     await message.answer(
-        "<b>Lottery Draw Guide</b>\n\n"
-        "1. <b>Buy Tickets:</b> Pay PD to an Admin. Once verified, the Admin assigns your numbered tickets with <code>/sell</code>.\n"
-        "2. <b>Check Progress:</b> Use <code>/gstatus</code> to see tickets sold, collected pool, and remaining tickets.\n"
-        "3. <b>Prize Split (99% / 1%):</b> 99% of collected PD goes into the Prize Pool, and 1% goes to the Community Event Fund (<code>/fund</code>).\n"
-        "4. <b>Drawing Winners:</b> An Admin runs <code>/draw</code>. Each ticket is an entry — more tickets increase your chances. "
-        "3 different winners are picked:\n"
-        "   • 1st Place: <b>50%</b> of Prize Pool\n"
-        "   • 2nd Place: <b>30%</b> of Prize Pool\n"
-        "   • 3rd Place: <b>20%</b> of Prize Pool\n"
-        "5. <b>Payout:</b> Winners are announced with their winning ticket numbers and paid by the Admins."
+        "<b>Lottery Draw Guide (Step-by-Step)</b>\n\n"
+        "<b>Step 1 — Lottery Starts:</b>\n"
+        "An Admin starts the lottery with <code>/giveaway &lt;tickets&gt; &lt;price&gt;</code> (e.g. <code>/giveaway 100 500</code>).\n\n"
+        "<b>Step 2 — Deposit PD to Admin Account:</b>\n"
+        "Send the required PD for the number of tickets you want directly to an Admin's account in the game bot, then share proof/reply in the group.\n\n"
+        "<b>Step 3 — Admin Verifies &amp; Assigns Tickets:</b>\n"
+        "After confirming your PD deposit, the Admin replies to your message with <code>/sell &lt;count&gt;</code> (e.g. <code>/sell 5</code>). "
+        "You receive numbered tickets (e.g. <code>#1–#5</code>). No ticket limit per player!\n\n"
+        "<b>Step 4 — Track Live Pool:</b>\n"
+        "Use <code>/gstatus</code> anytime to see sold/remaining tickets and the live pool.\n\n"
+        "<b>Step 5 — Draw Winners (99% / 1% Split):</b>\n"
+        "An Admin runs <code>/draw</code>. 99% of collected PD goes to the Prize Pool and 1% goes to the Community Event Fund (<code>/fund</code>).\n"
+        "3 different winners are picked (each ticket = 1 entry):\n"
+        "• 1st Place: <b>50%</b> of Prize Pool\n"
+        "• 2nd Place: <b>30%</b> of Prize Pool\n"
+        "• 3rd Place: <b>20%</b> of Prize Pool\n\n"
+        "<b>Step 6 — Payout:</b>\n"
+        "Winning ticket numbers and amounts are announced publicly, and Admins pay the 3 winners directly."
     )
 
 
