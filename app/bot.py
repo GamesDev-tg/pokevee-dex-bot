@@ -24,7 +24,17 @@ from aiogram.types import (
 from app.config import settings
 from app.db import Database, split_prize_pool, today_iso
 from app.parser import parse_pokevee_message
-from app.pokedex import NATURES_CHEATSHEET, PokedexService, calc_stat, derive_ev_variants, make_stat_bar, speed_tiers, suggest_item
+from app.pokedex import (
+    NATURES_CHEATSHEET,
+    PokedexService,
+    calc_stat,
+    derive_ev_variants,
+    explain_ev_build,
+    get_available_forms,
+    make_stat_bar,
+    speed_tiers,
+    suggest_item,
+)
 from app.types_chart import COUNTER_MOVE_HINTS, TYPE_EMOJI, get_defensive_profile, normalize_type
 
 logging.basicConfig(level=logging.INFO)
@@ -112,6 +122,7 @@ def render_build_card(mon: dict) -> str:
         f"• <b>EVs:</b> <code>{html.escape(mon['ev_spread'])}</code>\n"
         f"• <b>Nature:</b> {html.escape(mon['nature'])}\n"
         f"• <b>Item:</b> {html.escape(suggest_item(mon['role']))}\n"
+        f"• <b>Why:</b> <i>{html.escape(explain_ev_build(mon))}</i>\n"
         f"• <b>Moveset:</b> {moves_note}\n\n"
         f"<b>Weaknesses:</b> {weak_line}"
     )
@@ -249,17 +260,20 @@ def ev_buttons(name: str) -> InlineKeyboardMarkup:
 
 def build_buttons(name: str) -> InlineKeyboardMarkup:
     key = name.lower().replace(" ", "_")
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text="Counters", callback_data=f"ctr:{key}"),
-                InlineKeyboardButton(text="Speed Tiers", callback_data=f"spd:{key}"),
-            ],
-            [
-                InlineKeyboardButton(text="More EV / Nature Builds", callback_data=f"evs:{key}"),
-            ],
-        ]
-    )
+    rows = [
+        [
+            InlineKeyboardButton(text="Counters", callback_data=f"ctr:{key}"),
+            InlineKeyboardButton(text="Speed Tiers", callback_data=f"spd:{key}"),
+        ],
+        [
+            InlineKeyboardButton(text="More EV / Nature Builds", callback_data=f"evs:{key}"),
+        ],
+    ]
+    forms = get_available_forms(name)
+    if forms:
+        base = name.strip().lower().split("-")[0].split()[0]
+        rows.append([InlineKeyboardButton(text=f"Forms ({len(forms)})", callback_data=f"frm:{base}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def counter_buttons(name: str) -> InlineKeyboardMarkup:
@@ -1470,6 +1484,40 @@ async def cb_giveaway_draw(callback: CallbackQuery, bot: Bot) -> None:
     gid = int(callback.data.split(":", 1)[1])
     await callback.answer("Drawing winners...")
     await announce_draw(bot, callback.message.chat.id, gid)
+
+
+@dp.callback_query(F.data.startswith("frm:"))
+async def cb_forms(callback: CallbackQuery) -> None:
+    base = callback.data.split(":", 1)[1]
+    forms = get_available_forms(base)
+    if not forms:
+        await callback.answer("No alternate forms listed.", show_alert=True)
+        return
+    kb_rows = []
+    for i in range(0, len(forms), 3):
+        chunk = forms[i : i + 3]
+        kb_rows.append(
+            [InlineKeyboardButton(text=label, callback_data=f"bld:{slug}") for label, slug in chunk]
+        )
+    kb_rows.append([InlineKeyboardButton(text="Back", callback_data=f"bld:{base}")])
+    kb = InlineKeyboardMarkup(inline_keyboard=kb_rows)
+    try:
+        if callback.message.photo:
+            await callback.message.edit_caption(
+                caption=f"<b>Select a form for {html.escape(base.title())}:</b>",
+                reply_markup=kb,
+            )
+        else:
+            await callback.message.edit_text(
+                text=f"<b>Select a form for {html.escape(base.title())}:</b>",
+                reply_markup=kb,
+            )
+    except Exception:
+        await callback.message.answer(
+            f"<b>Select a form for {html.escape(base.title())}:</b>",
+            reply_markup=kb,
+        )
+    await callback.answer()
 
 
 @dp.callback_query(F.data.startswith("evs:"))
