@@ -42,6 +42,18 @@ from app.types_chart import COUNTER_MOVE_HINTS, TYPE_EMOJI, get_defensive_profil
 logging.basicConfig(level=logging.INFO)
 dp = Dispatcher()
 
+
+@dp.message.outer_middleware()
+async def _track_users_and_chats(handler, event: Message, data):
+    try:
+        if event.from_user and not event.from_user.is_bot:
+            db.record_user(event.from_user.id, event.from_user.username, event.from_user.full_name)
+        if event.chat and event.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+            db.record_chat(event.chat.id, event.chat.title, str(event.chat.type))
+    except Exception as exc:
+        logging.debug("Track user/chat skipped: %s", exc)
+    return await handler(event, data)
+
 db = Database()
 db.load_seed_json()
 dex = PokedexService(db)
