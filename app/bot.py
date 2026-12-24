@@ -800,7 +800,7 @@ async def cmd_natures(message: Message) -> None:
     await message.answer(NATURES_CHEATSHEET)
 
 
-_cached_gemini_model: str | None = None
+_cached_gemini_model: str | None = "gemini-3-flash-preview"
 
 
 @dp.message(Command("resetanswers"))
@@ -1878,7 +1878,7 @@ async def main() -> None:
                 ],
                 "generationConfig": {"temperature": 0, "thinkingConfig": {"thinkingBudget": 0}},
             }
-            models_to_try = [_cached_gemini_model] if _cached_gemini_model else ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
+            models_to_try = [_cached_gemini_model] if _cached_gemini_model else ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-2.0-flash"]
             data = None
             async with httpx.AsyncClient(timeout=30.0) as client:
                 for model in models_to_try:
