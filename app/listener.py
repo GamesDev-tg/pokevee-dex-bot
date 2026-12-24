@@ -6,6 +6,7 @@ Bot API dispatcher so @VeeStatBot handles all pinning, unpinning, and logging.
 The listener account NEVER sends, edits, or deletes any message.
 """
 
+import asyncio
 import logging
 from typing import Awaitable, Callable
 
@@ -56,19 +57,26 @@ async def start_readonly_listener(
             if parsed.state == "battle_start":
                 if key in seen_active_pins:
                     return
-                seen_active_pins.add(key)
-            elif parsed.state == "battle_end":
+                res = await on_battle_message(event.chat_id, event.id, text)
+                if isinstance(res, dict) and res.get("action") == "pinned":
+                    seen_active_pins.add(key)
+                return
+            if parsed.state == "battle_end":
                 seen_active_pins.discard(key)
-            await on_battle_message(event.chat_id, event.id, text)
+                await on_battle_message(event.chat_id, event.id, text)
         except Exception as exc:
             logger.warning("Listener message error: %s", exc)
 
-    try:
-        await client.connect()
-        if not await client.is_user_authorized():
-            logger.warning("Telethon session is not authorized. Listener disabled.")
-            return
-        logger.info("Read-only Telethon listener started (watching @%s).", settings.pokevee_bot_username)
-        await client.run_until_disconnected()
-    except Exception as exc:
-        logger.warning("Telethon listener stopped with error: %s", exc)
+    while True:
+        try:
+            if not client.is_connected():
+                await client.connect()
+            if not await client.is_user_authorized():
+                logger.warning("Telethon session is not authorized. Listener disabled.")
+                return
+            logger.info("Read-only Telethon listener started (watching @%s).", settings.pokevee_bot_username)
+            await client.run_until_disconnected()
+            logger.warning("Telethon listener disconnected; reconnecting in 5s...")
+        except Exception as exc:
+            logger.warning("Telethon listener error: %s; reconnecting in 5s...", exc)
+        await asyncio.sleep(5)
