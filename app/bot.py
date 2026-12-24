@@ -797,6 +797,63 @@ async def cmd_tutorial(message: Message) -> None:
     )
 
 
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        await message.answer("Owner only.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    text = parts[1].strip() if len(parts) >= 2 else (message.reply_to_message.text or message.reply_to_message.caption if message.reply_to_message else "")
+    if not text:
+        await message.answer("Usage: <code>/broadcast Your announcement</code> (or reply to a message with <code>/broadcast</code>)")
+        return
+
+    with db._conn() as conn:
+        user_ids = [int(r[0]) for r in conn.execute("SELECT DISTINCT user_id FROM bot_users").fetchall()]
+        chat_ids = [int(r[0]) for r in conn.execute("SELECT DISTINCT chat_id FROM bot_chats").fetchall()]
+
+    sent_ids: set[int] = set()
+    targets: list[int] = []
+    for cid in user_ids + chat_ids:
+        if cid not in sent_ids:
+            sent_ids.add(cid)
+            targets.append(cid)
+
+    if not targets:
+        await message.answer("No registered users or groups found to broadcast to.")
+        return
+
+    sent = 0
+    failed = 0
+    for cid in targets:
+        try:
+            await bot.send_message(chat_id=cid, text=text)
+            sent += 1
+        except Exception:
+            failed += 1
+        await asyncio.sleep(0.05)
+
+    await message.answer(
+        f"<b>Broadcast Complete</b>\n"
+        f"• Unique Targets: <b>{len(targets)}</b>\n"
+        f"• Sent: <b>{sent}</b>\n"
+        f"• Failed/Blocked: <b>{failed}</b>"
+    )
+    await send_log(bot, f"Broadcast sent to {sent}/{len(targets)} unique users/groups.")
+
+
+@dp.message(Command("restart"))
+async def cmd_restart(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_owner(message.from_user.id):
+        await message.answer("Owner only.")
+        return
+    await message.answer("Restarting Pokévee Dex... Back online in a few seconds.")
+    await send_log(bot, f"Bot restart triggered by owner (<code>{message.from_user.id}</code>).")
+    import os
+    await bot.session.close()
+    os._exit(0)
+
+
 @dp.message(Command("botstats"))
 async def cmd_botstats(message: Message) -> None:
     if not message.from_user or not db.is_owner(message.from_user.id):
