@@ -429,12 +429,16 @@ def public_help_text() -> str:
         "• <code>/speed Charizard Garchomp</code> — Speed tier comparison\n"
         "• <code>/compare Charizard Garchomp</code> — Side-by-side stat comparison\n"
         "• <code>/weakto Ice</code> — Cached Pokémon weak to a type\n"
+        "• <code>/strongto Fire Ground</code> — Cached Pokémon resisting 1 or 2 types\n"
         "• <code>/natures</code> — Pokémon Natures cheatsheet\n"
+        "• <code>/stats</code> — Meta stats &amp; top synced moves\n"
         "• <code>/rankings</code> — Battle leaderboard from synced matches\n"
-        "• <code>/gstatus</code> — Active lottery/giveaway status &amp; progress bar\n"
-        "• <code>/fund</code> — Community Event / Mini-Game Fund balance\n"
+        "• <code>/gstatus</code> — Active 99/1 lottery status &amp; progress bar\n"
+        "• <code>/fund</code> — Community Event / Mini-Game Fund balance (1%)\n"
         "• <code>/tpin [1-20m]</code> — Silently pin a started @Pokeveebot battle\n"
         "• <code>/unpin</code> — Unpin the active battle message\n"
+        "• <code>/answer</code> — Reply to a /guess silhouette to identify it\n"
+        "• <code>/tutorial</code> — Quick beginner walkthrough\n"
         f"• <b>Inline:</b> Type <code>@{html.escape(settings.bot_username)} garchomp</code> in any chat!"
     )
 
