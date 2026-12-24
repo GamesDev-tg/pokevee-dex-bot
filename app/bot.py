@@ -813,6 +813,26 @@ async def cmd_resetanswers(message: Message) -> None:
     await message.answer(f"Cleared <b>{cur.rowcount}</b> cached /answer entries.")
 
 
+@dp.message(Command("setanswer"))
+async def cmd_setanswer(message: Message) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        await message.answer("Admins only.")
+        return
+    reply = message.reply_to_message
+    if not reply or not reply.photo:
+        await message.answer("Reply to the Pokemon photo with <code>/setanswer Trubbish</code>")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("Usage: reply to the photo with <code>/setanswer &lt;PokemonName&gt;</code>")
+        return
+    name = parts[1].strip().title()
+    photo = reply.photo[-1]
+    cache_key = f"img_ans:{photo.file_unique_id}"
+    db.set_setting(cache_key, name)
+    await message.answer(f"Saved! This photo will now always answer: <b>{html.escape(name)}</b>")
+
+
 @dp.message(Command("answer"))
 async def cmd_answer(message: Message, bot: Bot) -> None:
     global _cached_gemini_model
