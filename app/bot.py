@@ -813,24 +813,64 @@ async def cmd_resetanswers(message: Message) -> None:
     await message.answer(f"Cleared <b>{cur.rowcount}</b> cached /answer entries.")
 
 
+@dp.message(Command("answers"))
+async def cmd_answers(message: Message) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        await message.answer("Admins only.")
+        return
+    with db._conn() as conn:
+        rows = conn.execute(
+            "SELECT key, value, updated_at FROM bot_settings WHERE key LIKE ? ORDER BY updated_at DESC LIMIT 30",
+            ("img_ans:%",),
+        ).fetchall()
+    if not rows:
+        await message.answer("No cached /answer entries yet.")
+        return
+    lines = ["<b>Saved /answer Cache (Latest 30):</b>\n"]
+    for idx, r in enumerate(rows, 1):
+        lines.append(f"<b>{idx}.</b> <code>{html.escape(r['value'])}</code>")
+    lines.append("\nEdit any entry by ID: <code>/setanswer 1 Trubbish</code>")
+    await message.answer("\n".join(lines))
+
+
 @dp.message(Command("setanswer"))
 async def cmd_setanswer(message: Message) -> None:
     if not message.from_user or not db.is_bot_admin(message.from_user.id):
         await message.answer("Admins only.")
         return
     reply = message.reply_to_message
-    parts = (message.text or "").split(maxsplit=1)
+    parts = (message.text or "").split(maxsplit=2)
     if len(parts) < 2 or not parts[1].strip():
-        await message.answer("Usage: <code>/setanswer Trubbish</code> (reply to photo, or omit reply to fix the latest /answer)")
+        await message.answer(
+            "Usage:\n"
+            "• <code>/setanswer Trubbish</code> (reply to photo or fix latest)\n"
+            "• <code>/setanswer 1 Trubbish</code> (edit by ID from <code>/answers</code>)"
+        )
         return
-    name = parts[1].strip().title()
-    if reply and reply.photo:
-        cache_key = f"img_ans:{reply.photo[-1].file_unique_id}"
-    else:
-        cache_key = db.get_setting(f"last_img_key:{message.chat.id}")
-        if not cache_key:
-            await message.answer("No recent /answer photo found in this chat. Reply to a photo with <code>/setanswer Trubbish</code>.")
+
+    cache_key: str | None = None
+    name: str
+    if len(parts) >= 3 and parts[1].isdigit():
+        idx = int(parts[1])
+        name = parts[2].strip().title()
+        with db._conn() as conn:
+            rows = conn.execute(
+                "SELECT key FROM bot_settings WHERE key LIKE ? ORDER BY updated_at DESC LIMIT 30",
+                ("img_ans:%",),
+            ).fetchall()
+        if idx < 1 or idx > len(rows):
+            await message.answer(f"Invalid ID. Choose between 1 and {len(rows)} from <code>/answers</code>.")
             return
+        cache_key = rows[idx - 1]["key"]
+    else:
+        name = " ".join(parts[1:]).strip().title()
+        if reply and reply.photo:
+            cache_key = f"img_ans:{reply.photo[-1].file_unique_id}"
+        else:
+            cache_key = db.get_setting(f"last_img_key:{message.chat.id}")
+            if not cache_key:
+                await message.answer("No recent /answer photo found in this chat. Use <code>/answers</code> and <code>/setanswer &lt;id&gt; &lt;name&gt;</code>.")
+                return
     db.set_setting(cache_key, name)
     await message.answer(f"Saved! Updated cached answer to: <b>{html.escape(name)}</b>")
 
