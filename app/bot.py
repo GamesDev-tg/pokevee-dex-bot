@@ -1238,6 +1238,22 @@ async def cmd_fund(message: Message) -> None:
     )
 
 
+@dp.message(Command("drawguide"))
+async def cmd_drawguide(message: Message) -> None:
+    await message.answer(
+        "<b>Lottery Draw Guide</b>\n\n"
+        "1. <b>Buy Tickets:</b> Pay PD to an Admin. Once verified, the Admin assigns your numbered tickets with <code>/sell</code>.\n"
+        "2. <b>Check Progress:</b> Use <code>/gstatus</code> to see tickets sold, collected pool, and remaining tickets.\n"
+        "3. <b>Prize Split (99% / 1%):</b> 99% of collected PD goes into the Prize Pool, and 1% goes to the Community Event Fund (<code>/fund</code>).\n"
+        "4. <b>Drawing Winners:</b> An Admin runs <code>/draw</code>. Each ticket is an entry — more tickets increase your chances. "
+        "3 different winners are picked:\n"
+        "   • 1st Place: <b>50%</b> of Prize Pool\n"
+        "   • 2nd Place: <b>30%</b> of Prize Pool\n"
+        "   • 3rd Place: <b>20%</b> of Prize Pool\n"
+        "5. <b>Payout:</b> Winners are announced with their winning ticket numbers and paid by the Admins."
+    )
+
+
 @dp.message(Command("draw"))
 async def cmd_draw(message: Message, bot: Bot) -> None:
     if not message.from_user or not db.is_bot_admin(message.from_user.id):
