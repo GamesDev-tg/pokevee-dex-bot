@@ -693,11 +693,13 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
 
     try:
         photo = reply.photo[-1]
+        force_fresh = "fresh" in (message.text or "").lower()
         cache_key = f"img_ans:{photo.file_unique_id}"
-        cached = db.get_setting(cache_key)
-        if cached:
-            await message.answer(f"Pokemon: <b>{html.escape(cached)}</b>")
-            return
+        if not force_fresh:
+            cached = db.get_setting(cache_key)
+            if cached:
+                await message.answer(f"Pokemon: <b>{html.escape(cached)}</b>")
+                return
 
         tg_file = await bot.get_file(photo.file_id)
         buf = await bot.download_file(tg_file.file_path)
@@ -710,8 +712,12 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
                     "parts": [
                         {
                             "text": (
-                                "Identify the Pokemon shown in this image (it may be a silhouette, "
-                                "shadow, or artwork). Reply with ONLY the Pokemon name, nothing else."
+                                "This is a 'Who's That Pokemon?' image. Ignore the red/blue background, "
+                                "question mark, and Pokemon logo on the right. Look ONLY at the black "
+                                "silhouette of the Pokemon on the left side. Carefully examine its ear "
+                                "shape, head tuft/crest, body proportions, limbs, wings, and tail, and "
+                                "compare against official Pokemon artwork (Gens 1-9). "
+                                "Reply with ONLY the exact Pokemon name (no explanation, no punctuation)."
                             )
                         },
                         {
@@ -722,29 +728,38 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
                         },
                     ]
                 }
-            ]
+            ],
+            "generationConfig": {"temperature": 0},
         }
-        models_to_try = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+        models_to_try = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"]
         data = None
         last_err = ""
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        async with httpx.AsyncClient(timeout=20.0) as client:
             # Dynamically discover available generateContent models for this API key
             try:
                 list_resp = await client.get(
                     f"https://generativelanguage.googleapis.com/v1beta/models?key={settings.gemini_api_key}"
                 )
                 if list_resp.status_code == 200:
-                    available = []
+                    available = set()
                     for m in list_resp.json().get("models", []):
                         methods = m.get("supportedGenerationMethods", [])
                         mname = m.get("name", "").replace("models/", "")
                         if "generateContent" in methods and "gemini" in mname and "embedding" not in mname:
-                            available.append(mname)
+                            available.add(mname)
                     if available:
-                        # Prefer flash models first
-                        flash = [m for m in available if "flash" in m]
-                        others = [m for m in available if "flash" not in m]
-                        models_to_try = (flash + others)[:5]
+                        preferred = [
+                            "gemini-2.5-flash",
+                            "gemini-2.5-pro",
+                            "gemini-2.0-flash",
+                            "gemini-2.5-flash-lite",
+                        ]
+                        ordered = [m for m in preferred if m in available]
+                        for m in sorted(available):
+                            if m not in ordered and "flash" in m and "tts" not in m and "image" not in m:
+                                ordered.append(m)
+                        if ordered:
+                            models_to_try = ordered[:5]
             except Exception:
                 pass
 
