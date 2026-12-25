@@ -43,13 +43,25 @@ logging.basicConfig(level=logging.INFO)
 dp = Dispatcher()
 
 
+_seen_users_chats_today: set[tuple[str, str, int]] = set()
+
+
 @dp.message.outer_middleware()
 async def _track_users_and_chats(handler, event: Message, data):
     try:
-        if event.from_user and not event.from_user.is_bot:
-            db.record_user(event.from_user.id, event.from_user.username, event.from_user.full_name)
-        if event.chat and event.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
-            db.record_chat(event.chat.id, event.chat.title, str(event.chat.type))
+        txt = event.text or ""
+        if txt.startswith("/"):
+            day = today_iso()
+            if event.from_user and not event.from_user.is_bot:
+                uk = (day, "u", event.from_user.id)
+                if uk not in _seen_users_chats_today:
+                    _seen_users_chats_today.add(uk)
+                    db.record_user(event.from_user.id, event.from_user.username, event.from_user.full_name)
+            if event.chat and event.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+                ck = (day, "c", event.chat.id)
+                if ck not in _seen_users_chats_today:
+                    _seen_users_chats_today.add(ck)
+                    db.record_chat(event.chat.id, event.chat.title, str(event.chat.type))
     except Exception as exc:
         logging.debug("Track user/chat skipped: %s", exc)
     return await handler(event, data)
