@@ -179,13 +179,13 @@ def render_giveaway_card(g: dict) -> str:
     return (
         f"🎉 <b>Token Giveaway Live!</b>\n\n"
         f"• <b>Total Pool:</b> {g['total_tokens']:,} Tokens\n"
-        f"• <b>Value Each:</b> {g['pearls_each']:,} Pearls\n"
-        f"• <b>Total Value:</b> <b>{g['total_pearls']:,} Pearls</b>\n"
+        f"• <b>Value Each:</b> {g['pokedollars_each']:,} Pokedollars\n"
+        f"• <b>Total Value:</b> <b>{g['total_pokedollars']:,} Pokedollars</b>\n"
         f"• <b>Participants:</b> <b>{g['entries_count']}</b>\n\n"
         f"<b>3-Winner Split (50% / 30% / 20%):</b>\n"
-        f"🥇 1st: <b>{shares[0]:,}</b> tokens ({shares[0] * g['pearls_each']:,} pearls)\n"
-        f"🥈 2nd: <b>{shares[1]:,}</b> tokens ({shares[1] * g['pearls_each']:,} pearls)\n"
-        f"🥉 3rd: <b>{shares[2]:,}</b> tokens ({shares[2] * g['pearls_each']:,} pearls)"
+        f"🥇 1st: <b>{shares[0]:,}</b> tokens ({shares[0] * g['pokedollars_each']:,} Pokedollars)\n"
+        f"🥈 2nd: <b>{shares[1]:,}</b> tokens ({shares[1] * g['pokedollars_each']:,} Pokedollars)\n"
+        f"🥉 3rd: <b>{shares[2]:,}</b> tokens ({shares[2] * g['pokedollars_each']:,} Pokedollars)"
     )
 
 
@@ -371,13 +371,14 @@ async def apply_battle_state(bot: Bot, chat_id: int, msg_id: int | None, text: s
             f"🏁 Battle ended in <code>{chat_id}</code>: <b>{html.escape(winner)}</b> defeated "
             f"<b>{html.escape(loser)}</b> (Prize: {parsed.prize} 💵).",
         )
-        active = db.get_active_pin(chat_id)
+        active = db.get_active_pin(chat_id, message_id=msg_id) if msg_id else db.get_active_pin(chat_id)
         if active:
+            target_mid = active["message_id"]
             try:
-                await bot.unpin_chat_message(chat_id=chat_id, message_id=active["message_id"])
+                await bot.unpin_chat_message(chat_id=chat_id, message_id=target_mid)
             except Exception as exc:
-                logging.warning("Unpin failed in %s: %s", chat_id, exc)
-            db.clear_active_pin(chat_id)
+                logging.warning("Unpin failed in %s (msg %s): %s", chat_id, target_mid, exc)
+            db.clear_active_pin(chat_id, message_id=target_mid)
             return {"action": "unpinned", "parsed": parsed}
         return {"action": "battle_logged", "parsed": parsed}
 
@@ -1256,12 +1257,12 @@ async def cmd_giveaway(message: Message, bot: Bot) -> None:
             "Then reply to a player with <code>/sell 5</code> after verifying deposit."
         )
         return
-    tokens, pearls_each = int(parts[0]), int(parts[1])
-    if tokens <= 0 or pearls_each <= 0:
+    tokens, pokedollars_each = int(parts[0]), int(parts[1])
+    if tokens <= 0 or pokedollars_each <= 0:
         await message.answer("Both tickets and price per ticket must be positive numbers.")
         return
     try:
-        g = db.create_giveaway(message.chat.id, message.from_user.id, tokens, pearls_each)
+        g = db.create_giveaway(message.chat.id, message.from_user.id, tokens, pokedollars_each)
     except Exception as exc:
         logging.warning("create_giveaway error: %s", exc)
         await message.answer(f"Could not start lottery: <code>{html.escape(str(exc))}</code>")
@@ -1269,12 +1270,12 @@ async def cmd_giveaway(message: Message, bot: Bot) -> None:
         return
     await message.answer(
         f"<b>Lottery #{g['id']} Started!</b>\n"
-        f"• Total Tickets: <b>{tokens:,}</b> @ <b>{pearls_each:,}</b> each\n"
+        f"• Total Tickets: <b>{tokens:,}</b> @ <b>{pokedollars_each:,}</b> each\n"
         f"• Split: <b>99% Prize Pool</b> (50/30/20%) · <b>1% Event Fund</b>\n\n"
         "Assign tickets after verifying PD deposit:\n"
         "Reply to player: <code>/sell 5</code> or <code>/sell &lt;user_id&gt; 5</code>"
     )
-    await send_log(bot, f"Lottery #{g['id']} started in <code>{message.chat.id}</code>: {tokens:,} tickets @ {pearls_each:,} each.")
+    await send_log(bot, f"Lottery #{g['id']} started in <code>{message.chat.id}</code>: {tokens:,} tickets @ {pokedollars_each:,} each.")
 
 
 @dp.message(Command("settokens"))
@@ -1325,15 +1326,15 @@ async def cmd_setprice(message: Message, bot: Bot) -> None:
         return
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2 or not parts[1].strip().isdigit():
-        await message.answer("Usage: <code>/setprice 150</code> (pearls per token)")
+        await message.answer("Usage: <code>/setprice 150</code> (Pokedollars per token)")
         return
     g = db.get_active_giveaway(message.chat.id)
     if not g:
         await message.answer("No active giveaway in this chat.")
         return
     updated = db.update_giveaway_price(g["id"], int(parts[1].strip()))
-    await message.answer("✅ Updated pearl value per token!\n\n" + render_giveaway_card(updated), reply_markup=giveaway_keyboard(updated["id"]))
-    await send_log(bot, f"Giveaway #{updated['id']} price set to {updated['pearls_each']:,} pearls/token.")
+    await message.answer("✅ Updated Pokedollar value per token!\n\n" + render_giveaway_card(updated), reply_markup=giveaway_keyboard(updated["id"]))
+    await send_log(bot, f"Giveaway #{updated['id']} price set to {updated['pokedollars_each']:,} Pokedollars/token.")
 
 
 @dp.message(Command("sell"))
@@ -1487,11 +1488,11 @@ async def announce_draw(bot: Bot, chat_id: int, giveaway_id: int) -> None:
     medals = {1: "🥇", 2: "🥈", 3: "🥉"}
     lines = [
         f"🏆 <b>Giveaway Winners!</b>",
-        f"Pool: <b>{res['total_tokens']:,} Tokens</b> ({res['total_pearls']:,} Pearls) · Entries: <b>{res['entries_count']}</b>\n",
+        f"Pool: <b>{res['total_tokens']:,} Tokens</b> ({res['total_pokedollars']:,} Pokedollars) · Entries: <b>{res['entries_count']}</b>\n",
     ]
     for w in res["winners"]:
         tag = f"@{html.escape(w['username'])}" if w["username"] else html.escape(w["full_name"])
-        lines.append(f"{medals.get(w['rank'], '🎉')} <b>{tag}</b> — <b>{w['tokens']:,}</b> tokens ({w['pearls']:,} pearls)")
+        lines.append(f"{medals.get(w['rank'], '🎉')} <b>{tag}</b> — <b>{w['tokens']:,}</b> tokens ({w['Pokedollars']:,} Pokedollars)")
     text = "\n".join(lines)
     await bot.send_message(chat_id=chat_id, text=text)
     await send_log(bot, f"Giveaway #{giveaway_id} drawn in <code>{chat_id}</code> ({len(res['winners'])} winners).")
@@ -1556,7 +1557,7 @@ async def auto_unpin_after(bot: Bot, chat_id: int, message_id: int, minutes: int
         logging.warning("Timed unpin error in %s: %s", chat_id, exc)
     active = db.get_active_pin(chat_id)
     if active and active["message_id"] == message_id:
-        db.clear_active_pin(chat_id)
+        db.clear_active_pin(chat_id, message_id=active["message_id"])
     await send_log(bot, f"Auto-unpinned battle (msg <code>{message_id}</code>) in <code>{chat_id}</code> after {minutes}m.")
 
 
@@ -1911,8 +1912,8 @@ async def pin_timeout_loop(bot: Bot) -> None:
                 pinned_dt = datetime.fromisoformat(pin["pinned_at"])
                 if (now - pinned_dt).total_seconds() >= settings.pin_timeout_minutes * 60:
                     await bot.unpin_chat_message(chat_id=pin["chat_id"], message_id=pin["message_id"])
-                    db.clear_active_pin(pin["chat_id"])
-                    await send_log(bot, f"Auto-unpinned expired battle in <code>{pin['chat_id']}</code>.")
+                    db.clear_active_pin(pin["chat_id"], message_id=pin["message_id"])
+                    await send_log(bot, f"Auto-unpinned expired battle in <code>{pin['chat_id']}</code> (msg <code>{pin['message_id']}</code>).")
             except Exception as exc:
                 logging.warning("Auto-unpin error: %s", exc)
 

@@ -90,7 +90,7 @@ class _PgConn:
         elif "INSERT OR REPLACE INTO active_pins" in s:
             s = (
                 "INSERT INTO active_pins (chat_id, message_id, pinned_at) VALUES (%s, %s, %s) "
-                "ON CONFLICT (chat_id) DO UPDATE SET message_id = EXCLUDED.message_id, pinned_at = EXCLUDED.pinned_at"
+                "ON CONFLICT (chat_id, message_id) DO UPDATE SET pinned_at = EXCLUDED.pinned_at"
             )
         return s
 
@@ -190,16 +190,17 @@ class Database:
                     created_at TEXT NOT NULL
                 )""",
                 """CREATE TABLE IF NOT EXISTS active_pins (
-                    chat_id BIGINT PRIMARY KEY,
+                    chat_id BIGINT NOT NULL,
                     message_id BIGINT NOT NULL,
-                    pinned_at TEXT NOT NULL
+                    pinned_at TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, message_id)
                 )""",
                 """CREATE TABLE IF NOT EXISTS giveaways (
                     id SERIAL PRIMARY KEY,
                     chat_id BIGINT NOT NULL,
                     created_by BIGINT NOT NULL,
                     total_tokens INTEGER NOT NULL,
-                    pearls_each INTEGER NOT NULL,
+                    pokedollars_each INTEGER NOT NULL,
                     status TEXT NOT NULL DEFAULT 'active',
                     created_at TEXT NOT NULL,
                     closed_at TEXT
@@ -310,9 +311,10 @@ class Database:
                 );
 
                 CREATE TABLE IF NOT EXISTS active_pins (
-                    chat_id INTEGER PRIMARY KEY,
+                    chat_id INTEGER NOT NULL,
                     message_id INTEGER NOT NULL,
-                    pinned_at TEXT NOT NULL
+                    pinned_at TEXT NOT NULL,
+                    PRIMARY KEY (chat_id, message_id)
                 );
 
                 CREATE TABLE IF NOT EXISTS giveaways (
@@ -320,7 +322,7 @@ class Database:
                     chat_id INTEGER NOT NULL,
                     created_by INTEGER NOT NULL,
                     total_tokens INTEGER NOT NULL,
-                    pearls_each INTEGER NOT NULL,
+                    pokedollars_each INTEGER NOT NULL,
                     status TEXT NOT NULL DEFAULT 'active',
                     created_at TEXT NOT NULL,
                     closed_at TEXT
@@ -494,7 +496,7 @@ class Database:
             "source": row["source"],
         }
 
-    # ---- Active Battle Pins ----
+    # ---- Active Battle Pins (supports multiple simultaneous battles per chat) ----
     def set_active_pin(self, chat_id: int, message_id: int) -> None:
         with self._conn() as conn:
             conn.execute(
@@ -503,19 +505,31 @@ class Database:
             )
             conn.commit()
 
-    def get_active_pin(self, chat_id: int) -> dict | None:
+    def get_active_pin(self, chat_id: int, message_id: int | None = None) -> dict | None:
         with self._conn() as conn:
-            row = conn.execute("SELECT chat_id, message_id, pinned_at FROM active_pins WHERE chat_id = ?", (chat_id,)).fetchone()
+            if message_id is not None:
+                row = conn.execute(
+                    "SELECT chat_id, message_id, pinned_at FROM active_pins WHERE chat_id = ? AND message_id = ?",
+                    (chat_id, message_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT chat_id, message_id, pinned_at FROM active_pins WHERE chat_id = ? ORDER BY pinned_at DESC LIMIT 1",
+                    (chat_id,),
+                ).fetchone()
         return dict(row) if row else None
 
-    def clear_active_pin(self, chat_id: int) -> None:
+    def clear_active_pin(self, chat_id: int, message_id: int | None = None) -> None:
         with self._conn() as conn:
-            conn.execute("DELETE FROM active_pins WHERE chat_id = ?", (chat_id,))
+            if message_id is not None:
+                conn.execute("DELETE FROM active_pins WHERE chat_id = ? AND message_id = ?", (chat_id, message_id))
+            else:
+                conn.execute("DELETE FROM active_pins WHERE chat_id = ?", (chat_id,))
             conn.commit()
 
     def get_all_active_pins(self) -> list[dict]:
         with self._conn() as conn:
-            rows = conn.execute("SELECT chat_id, message_id, pinned_at FROM active_pins").fetchall()
+            rows = conn.execute("SELECT chat_id, message_id, pinned_at FROM active_pins ORDER BY pinned_at ASC").fetchall()
         return [dict(r) for r in rows]
 
     # ---- @Pokeveebot Sync Logs ----
@@ -606,8 +620,8 @@ class Database:
         ranked = sorted(board.values(), key=lambda x: (x["wins"], x["prize"], -x["losses"]), reverse=True)
         return ranked[:limit]
 
-    # ---- Token / Pearls Giveaway (3 Winners) ----
-    def create_giveaway(self, chat_id: int, created_by: int, total_tokens: int, pearls_each: int) -> dict:
+    # ---- Token / Pokedollars Giveaway (3 Winners) ----
+    def create_giveaway(self, chat_id: int, created_by: int, total_tokens: int, pokedollars_each: int) -> dict:
         with self._conn() as conn:
             # Close any prior active giveaway in the same chat
             conn.execute(
@@ -615,8 +629,8 @@ class Database:
                 (now_iso(), chat_id),
             )
             cur = conn.execute(
-                "INSERT INTO giveaways (chat_id, created_by, total_tokens, pearls_each, status, created_at) VALUES (?, ?, ?, ?, 'active', ?)",
-                (chat_id, created_by, max(1, total_tokens), max(1, pearls_each), now_iso()),
+                "INSERT INTO giveaways (chat_id, created_by, total_tokens, pokedollars_each, status, created_at) VALUES (?, ?, ?, ?, 'active', ?)",
+                (chat_id, created_by, max(1, total_tokens), max(1, pokedollars_each), now_iso()),
             )
             gid = int(cur.lastrowid)
             conn.commit()
@@ -643,7 +657,7 @@ class Database:
         with self._conn() as conn:
             cnt = conn.execute("SELECT COUNT(*) FROM giveaway_entries WHERE giveaway_id = ?", (g["id"],)).fetchone()[0]
         g["entries_count"] = cnt
-        g["total_pearls"] = g["total_tokens"] * g["pearls_each"]
+        g["total_pokedollars"] = g["total_tokens"] * g["pokedollars_each"]
         return g
 
     def update_giveaway_tokens(self, giveaway_id: int, new_tokens: int) -> dict | None:
@@ -653,10 +667,10 @@ class Database:
             conn.commit()
         return self.get_giveaway_by_id(giveaway_id)
 
-    def update_giveaway_price(self, giveaway_id: int, new_pearls_each: int) -> dict | None:
-        safe_price = max(1, new_pearls_each)
+    def update_giveaway_price(self, giveaway_id: int, new_pokedollars_each: int) -> dict | None:
+        safe_price = max(1, new_pokedollars_each)
         with self._conn() as conn:
-            conn.execute("UPDATE giveaways SET pearls_each = ? WHERE id = ? AND status = 'active'", (safe_price, giveaway_id))
+            conn.execute("UPDATE giveaways SET pokedollars_each = ? WHERE id = ? AND status = 'active'", (safe_price, giveaway_id))
             conn.commit()
         return self.get_giveaway_by_id(giveaway_id)
 
@@ -698,14 +712,14 @@ class Database:
                     "username": entry["username"],
                     "full_name": entry["full_name"],
                     "tokens": tokens,
-                    "pearls": tokens * g["pearls_each"],
+                    "pokedollars": tokens * g["pokedollars_each"],
                 }
             )
         return {
             "giveaway_id": giveaway_id,
             "total_tokens": g["total_tokens"],
-            "pearls_each": g["pearls_each"],
-            "total_pearls": g["total_tokens"] * g["pearls_each"],
+            "pokedollars_each": g["pokedollars_each"],
+            "total_pokedollars": g["total_tokens"] * g["pokedollars_each"],
             "entries_count": len(entries),
             "winners": winners,
         }
@@ -766,7 +780,7 @@ class Database:
                 conn.execute("SELECT COUNT(*) FROM lottery_tickets WHERE giveaway_id = ?", (giveaway_id,)).fetchone()[0]
             )
             total = int(g["total_tokens"])
-            price = int(g["pearls_each"])
+            price = int(g["pokedollars_each"])
             collected = sold * price
             prize_pool = (collected * prize_pct) // 100
             fund_cut = collected - prize_pool
