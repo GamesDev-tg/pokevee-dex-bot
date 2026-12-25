@@ -945,6 +945,31 @@ async def cmd_answers(message: Message) -> None:
     await message.answer("\n".join(lines))
 
 
+@dp.message(Command("removeanswer"))
+async def cmd_removeanswer(message: Message) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        await message.answer("Admins only.")
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await message.answer("Usage: <code>/removeanswer 1</code> (use <code>/answers</code> to see IDs)")
+        return
+    idx = int(parts[1].strip())
+    with db._conn() as conn:
+        rows = conn.execute(
+            "SELECT key, value FROM bot_settings WHERE key LIKE ? ORDER BY updated_at DESC LIMIT 30",
+            ("img_ans:%",),
+        ).fetchall()
+        if idx < 1 or idx > len(rows):
+            await message.answer(f"Invalid ID. Choose between 1 and {len(rows)} from <code>/answers</code>.")
+            return
+        target_key = rows[idx - 1]["key"]
+        target_val = rows[idx - 1]["value"]
+        conn.execute("DELETE FROM bot_settings WHERE key = ?", (target_key,))
+        conn.commit()
+    await message.answer(f"Removed cached answer #{idx}: <b>{html.escape(target_val)}</b>")
+
+
 @dp.message(Command("setanswer"))
 async def cmd_setanswer(message: Message) -> None:
     if not message.from_user or not db.is_bot_admin(message.from_user.id):
