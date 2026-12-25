@@ -249,6 +249,15 @@ class Database:
                 for stmt in stmts:
                     conn.execute(stmt)
                 conn.commit()
+                # Safe one-time column migration for existing Postgres giveaways table
+                try:
+                    conn.execute("ALTER TABLE giveaways RENAME COLUMN pearls_each TO pokedollars_each")
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn._conn.rollback()
+                    except Exception:
+                        pass
             return
         with self._conn() as conn:
             conn.executescript(
