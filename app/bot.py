@@ -1124,13 +1124,14 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
                     break
                 last_err = f"{model}: HTTP {resp.status_code} — {resp.text[:180]}"
         if data is None:
+            logging.warning("Gemini failed (%s); switching to Amazon Bedrock fallback.", last_err)
             bedrock_name = await asyncio.to_thread(identify_with_bedrock, img_bytes)
             if bedrock_name:
                 db.set_setting(cache_key, bedrock_name)
                 db.set_setting(f"last_img_key:{message.chat.id}", cache_key)
                 await message.answer(f"Pokemon: <b>{html.escape(bedrock_name)}</b>")
                 return
-            await message.answer(f"Vision API error:\n<code>{html.escape(last_err)}</code>")
+            await message.answer("Vision service is temporarily busy. Please try again in a moment.")
             return
         name = (
             data.get("candidates", [{}])[0]
