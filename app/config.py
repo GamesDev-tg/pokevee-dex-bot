@@ -31,5 +31,11 @@ class Settings(BaseSettings):
     tg_api_hash: str | None = None
     tg_session: str | None = None
 
+    # Optional Amazon Bedrock fallback for /answer vision
+    aws_access_key_id: str | None = None
+    aws_secret_access_key: str | None = None
+    aws_region: str = "us-east-1"
+    bedrock_model_id: str = "amazon.nova-lite-v1:0"
+
 
 settings = Settings()

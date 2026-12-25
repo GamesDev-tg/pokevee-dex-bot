@@ -987,6 +987,46 @@ async def cmd_setanswer(message: Message) -> None:
     await message.answer(f"Saved! Updated cached answer to: <b>{html.escape(name)}</b>")
 
 
+def identify_with_bedrock(img_bytes: bytes) -> str | None:
+    if not (settings.aws_access_key_id and settings.aws_secret_access_key):
+        return None
+    try:
+        import boto3
+
+        client = boto3.client(
+            "bedrock-runtime",
+            region_name=settings.aws_region,
+            aws_access_key_id=settings.aws_access_key_id,
+            aws_secret_access_key=settings.aws_secret_access_key,
+        )
+        resp = client.converse(
+            modelId=settings.bedrock_model_id,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {
+                            "text": (
+                                "This is a 'Who's That Pokemon?' image. Ignore the red/blue background, "
+                                "question mark, and Pokemon logo on the right. Look ONLY at the black "
+                                "silhouette of the Pokemon on the left side. "
+                                "Reply with ONLY the exact Pokemon name (no explanation, no punctuation)."
+                            )
+                        },
+                        {"image": {"format": "jpeg", "source": {"bytes": img_bytes}}},
+                    ],
+                }
+            ],
+            inferenceConfig={"temperature": 0.0, "maxTokens": 32},
+        )
+        parts = resp.get("output", {}).get("message", {}).get("content", [])
+        if parts and "text" in parts[0]:
+            return parts[0]["text"].strip()
+    except Exception as exc:
+        logging.warning("Bedrock fallback error: %s", exc)
+    return None
+
+
 @dp.message(Command("answer"))
 async def cmd_answer(message: Message, bot: Bot) -> None:
     global _cached_gemini_model
@@ -1084,6 +1124,12 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
                     break
                 last_err = f"{model}: HTTP {resp.status_code} — {resp.text[:180]}"
         if data is None:
+            bedrock_name = await asyncio.to_thread(identify_with_bedrock, img_bytes)
+            if bedrock_name:
+                db.set_setting(cache_key, bedrock_name)
+                db.set_setting(f"last_img_key:{message.chat.id}", cache_key)
+                await message.answer(f"Pokemon: <b>{html.escape(bedrock_name)}</b>")
+                return
             await message.answer(f"Vision API error:\n<code>{html.escape(last_err)}</code>")
             return
         name = (
