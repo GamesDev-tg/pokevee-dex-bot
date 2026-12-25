@@ -71,11 +71,10 @@ class _PgConn:
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        if exc_type:
-            try:
-                self._conn.rollback()
-            except Exception:
-                pass
+        try:
+            self._conn.rollback()
+        except Exception:
+            pass
         if self._pool is not None:
             self._pool.putconn(self._conn)
         else:
