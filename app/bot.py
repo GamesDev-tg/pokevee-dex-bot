@@ -1130,28 +1130,32 @@ async def cmd_rankings(message: Message) -> None:
 
 @dp.message(Command("gstatus"))
 async def cmd_gstatus(message: Message) -> None:
-    g = db.get_active_giveaway(message.chat.id)
-    if not g:
-        await message.answer("No active token giveaway in this chat right now.")
-        return
-    summary = db.get_ticket_summary(g["id"], prize_pct=99)
-    if summary and summary["sold"] > 0:
-        total = summary["total_tickets"]
-        sold = summary["sold"]
-        filled = round((sold / total) * 10) if total else 0
-        bar = "█" * filled + "░" * (10 - filled)
-        text = (
-            f"<b>Lottery #{g['id']} Status</b>\n"
-            f"<code>[{bar}]</code> <b>{sold} / {total} Sold</b>\n\n"
-            f"• Ticket Price: <b>{summary['price_each']:,}</b>\n"
-            f"• Collected: <b>{summary['collected']:,}</b>\n"
-            f"• Prize Pool (99%): <b>{summary['prize_pool']:,}</b> (50/30/20%)\n"
-            f"• Event Fund (1%): <b>{summary['fund_cut']:,}</b>\n"
-            f"• Remaining: <b>{summary['remaining']}</b>"
-        )
-        await message.answer(text)
-        return
-    await message.answer(render_giveaway_card(g), reply_markup=giveaway_keyboard(g["id"]))
+    try:
+        g = db.get_active_giveaway(message.chat.id)
+        if not g:
+            await message.answer("No active token giveaway in this chat right now.")
+            return
+        summary = db.get_ticket_summary(g["id"], prize_pct=99)
+        if summary and summary["sold"] > 0:
+            total = summary["total_tickets"]
+            sold = summary["sold"]
+            filled = round((sold / total) * 10) if total else 0
+            bar = "█" * filled + "░" * (10 - filled)
+            text = (
+                f"<b>Lottery #{g['id']} Status</b>\n"
+                f"<code>[{bar}]</code> <b>{sold} / {total} Sold</b>\n\n"
+                f"• Ticket Price: <b>{summary['price_each']:,}</b>\n"
+                f"• Collected: <b>{summary['collected']:,}</b>\n"
+                f"• Prize Pool (99%): <b>{summary['prize_pool']:,}</b> (50/30/20%)\n"
+                f"• Event Fund (1%): <b>{summary['fund_cut']:,}</b>\n"
+                f"• Remaining: <b>{summary['remaining']}</b>"
+            )
+            await message.answer(text)
+            return
+        await message.answer(render_giveaway_card(g), reply_markup=giveaway_keyboard(g["id"]))
+    except Exception as exc:
+        logging.warning("cmd_gstatus error: %s", exc)
+        await message.answer(f"Could not load lottery status: <code>{html.escape(str(exc))}</code>")
 
 
 # ---- Owner-Only Commands (Logs, Backup, Admins, Export) ----
