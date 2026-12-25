@@ -82,7 +82,7 @@ async def start_readonly_listener(
                 if key in seen_active_pins:
                     return
                 res = await on_battle_message(event.chat_id, event.id, text)
-                if isinstance(res, dict) and res.get("action") == "pinned":
+                if isinstance(res, dict) and res.get("action") in ("pinned", "pin_failed"):
                     seen_active_pins.add(key)
                 return
             if parsed.state == "battle_end":
