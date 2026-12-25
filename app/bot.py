@@ -1033,8 +1033,10 @@ def identify_with_bedrock(img_bytes: bytes) -> str | None:
                         {
                             "text": (
                                 "This is a 'Who's That Pokemon?' image. Ignore the red/blue background, "
-                                "question mark, and Pokemon logo on the right. Look ONLY at the black "
-                                "silhouette of the Pokemon on the left side. "
+                                "question mark, and Pokemon logo on the right. Look ONLY at the solid black "
+                                "silhouette of the Pokemon on the left side. Carefully examine its ear "
+                                "shape, head tuft/crest, body proportions, limbs, wings, tail, and pose, and "
+                                "match it to official Pokemon artwork (Gens 1-9, including Paradox/regional forms). "
                                 "Reply with ONLY the exact Pokemon name (no explanation, no punctuation)."
                             )
                         },
