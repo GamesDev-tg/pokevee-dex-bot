@@ -63,16 +63,23 @@ class _PgCursor:
 
 
 class _PgConn:
-    def __init__(self, raw_conn) -> None:
+    def __init__(self, raw_conn, pool=None) -> None:
         self._conn = raw_conn
+        self._pool = pool
 
     def __enter__(self):
         return self
 
     def __exit__(self, exc_type, exc, tb):
         if exc_type:
-            self._conn.rollback()
-        self._conn.close()
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+        if self._pool is not None:
+            self._pool.putconn(self._conn)
+        else:
+            self._conn.close()
 
     def _translate(self, sql: str) -> str:
         s = sql.replace("?", "%s")
@@ -119,6 +126,21 @@ class Database:
         db_url = (settings.database_url or "").strip()
         self.use_postgres = db_url.startswith("postgres://") or db_url.startswith("postgresql://")
         self.database_url = db_url if self.use_postgres else None
+        self._pool = None
+        if self.use_postgres:
+            try:
+                from psycopg.rows import dict_row
+                from psycopg_pool import ConnectionPool
+
+                self._pool = ConnectionPool(
+                    self.database_url,
+                    min_size=1,
+                    max_size=5,
+                    kwargs={"row_factory": dict_row},
+                    open=True,
+                )
+            except Exception:
+                self._pool = None
         self.path = path or settings.sqlite_path
         if not self.use_postgres and self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
@@ -126,6 +148,8 @@ class Database:
 
     def _conn(self):
         if self.use_postgres:
+            if self._pool is not None:
+                return _PgConn(self._pool.getconn(), pool=self._pool)
             import psycopg
             from psycopg.rows import dict_row
 
