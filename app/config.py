@@ -35,7 +35,7 @@ class Settings(BaseSettings):
     aws_access_key_id: str | None = None
     aws_secret_access_key: str | None = None
     aws_region: str = "us-east-1"
-    bedrock_model_id: str = "amazon.nova-lite-v1:0"
+    bedrock_model_id: str = "us.anthropic.claude-3-5-haiku-20241022-v1:0"
 
 
 settings = Settings()
