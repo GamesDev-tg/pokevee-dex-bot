@@ -339,13 +339,6 @@ async def apply_battle_state(bot: Bot, chat_id: int, msg_id: int | None, text: s
         db.upsert_synced_move(mv["name"], mv["type"], mv["power"], mv["accuracy"])
 
     if parsed.state == "battle_start" and msg_id:
-        active = db.get_active_pin(chat_id)
-        if active and active["message_id"] != msg_id:
-            try:
-                await bot.unpin_chat_message(chat_id=chat_id, message_id=active["message_id"])
-            except Exception:
-                pass
-            db.clear_active_pin(chat_id)
         try:
             await bot.pin_chat_message(chat_id=chat_id, message_id=msg_id, disable_notification=True)
             db.set_active_pin(chat_id, msg_id)
