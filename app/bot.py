@@ -2094,7 +2094,7 @@ async def main() -> None:
         except Exception as exc:
             logging.warning("Auto /guess error: %s", exc)
 
-    asyncio.create_task(start_readonly_listener(_on_live_battle, on_guess_photo=_on_guess_photo))
+    asyncio.create_task(start_readonly_listener(_on_live_battle))
 
     if settings.webhook_url:
         from aiohttp import web
