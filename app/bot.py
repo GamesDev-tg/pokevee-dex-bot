@@ -878,6 +878,9 @@ async def cmd_botstats(message: Message) -> None:
 
 @dp.message(Command("stats"))
 async def cmd_stats(message: Message) -> None:
+    if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if f"@{settings.bot_username.lower()}" not in (message.text or "").lower():
+            return
     cached_mons = len(db.get_all_pokemon())
     with db._conn() as conn:
         battles = int(conn.execute("SELECT COUNT(*) FROM battle_logs").fetchone()[0])
