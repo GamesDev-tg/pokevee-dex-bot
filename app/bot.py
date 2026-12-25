@@ -345,6 +345,15 @@ async def apply_battle_state(bot: Bot, chat_id: int, msg_id: int | None, text: s
             await send_log(bot, f"📌 Battle pinned in chat <code>{chat_id}</code> (msg <code>{msg_id}</code>).")
             return {"action": "pinned", "parsed": parsed}
         except Exception as exc:
+            if "message to pin not found" in str(exc).lower():
+                await asyncio.sleep(2)
+                try:
+                    await bot.pin_chat_message(chat_id=chat_id, message_id=msg_id, disable_notification=True)
+                    db.set_active_pin(chat_id, msg_id)
+                    await send_log(bot, f"📌 Battle pinned in chat <code>{chat_id}</code> (msg <code>{msg_id}</code>).")
+                    return {"action": "pinned", "parsed": parsed}
+                except Exception as exc2:
+                    exc = exc2
             logging.warning("Pin failed in %s: %s", chat_id, exc)
             await send_log(
                 bot,
