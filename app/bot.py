@@ -1960,17 +1960,18 @@ async def cmd_fund(message: Message) -> None:
     )
 
 
-@dp.message(Command("drawguide"))
+@dp.message(Command("drawguide", "drawrules"))
 async def cmd_drawguide(message: Message) -> None:
     await message.answer(
-        "<b>Lottery Draw Guide (Step-by-Step)</b>\n\n"
+        "<b>Lottery Draw Guide &amp; Rules (Step-by-Step)</b>\n\n"
         "<b>Step 1 — Lottery Starts:</b>\n"
         "An Admin starts the lottery with <code>/giveaway &lt;tickets&gt; &lt;price&gt;</code> (e.g. <code>/giveaway 100 500</code>).\n\n"
-        "<b>Step 2 — Deposit PD to Admin Account:</b>\n"
-        "Send the required PD for the number of tickets you want directly to an Admin's account in the game bot, then share proof/reply in the group.\n\n"
-        "<b>Step 3 — Admin Verifies &amp; Assigns Tickets:</b>\n"
-        "After confirming your PD deposit, the Admin replies to your message with <code>/sell &lt;count&gt;</code> (e.g. <code>/sell 5</code>). "
-        "You receive numbered tickets (e.g. <code>#1–#5</code>). No ticket limit per player!\n\n"
+        "<b>Step 2 — Deposit Rule (Auto-Verified):</b>\n"
+        "Reply directly to the <b>Owner's message</b> with <code>/give &lt;amount&gt;</code> (exact multiple of ticket price).\n"
+        "• <b>Do NOT edit</b> your <code>/give</code> message — edited messages are ignored for fairness.\n"
+        "• Wait for <b>@Pokeveebot</b> to reply <i>\"Poke dollars sent\"</i> — tickets are assigned automatically (or by Admin via <code>/sell</code>).\n\n"
+        "<b>Step 3 — Tickets Assigned:</b>\n"
+        "You receive numbered tickets (e.g. <code>#1–#5</code>). <b>No ticket limit</b> per player!\n\n"
         "<b>Step 4 — Track Live Pool:</b>\n"
         "Use <code>/gstatus</code> anytime to see sold/remaining tickets and the live pool.\n\n"
         "<b>Step 5 — Draw Winners (99% / 1% Split):</b>\n"
