@@ -23,7 +23,7 @@ from aiogram.types import (
 
 from app.config import settings
 from app.db import Database, split_prize_pool, today_iso
-from app.meta_catch import REGION_LABELS, REGION_ORDER, render_region_catch, resolve_region_key
+from app.meta_catch import REGION_LABELS, REGION_META_CATCH, REGION_ORDER, render_region_catch, resolve_region_key
 from app.parser import parse_pokevee_message
 from app.silhouette import compute_silhouette_hash, find_best_silhouette_match
 from app.pokedex import (
@@ -368,8 +368,32 @@ def render_dm_nature_result(mon: dict, nature_name: str) -> str:
     return "\n".join(lines)
 
 
-def catch_regions_keyboard() -> InlineKeyboardMarkup:
+def ev_checklist_keyboard(mon: dict, nature_name: str, mask: int = 0) -> InlineKeyboardMarkup:
+    key = mon["name"].lower().replace(" ", "_")
+    parts = [p.strip() for p in mon["ev_spread"].split("/") if p.strip()][:3]
+    check_row = []
+    for i, part in enumerate(parts):
+        done = bool(mask & (1 << i))
+        new_mask = mask ^ (1 << i)
+        label = f"✅ {part}" if done else f"⬜ {part}"
+        check_row.append(InlineKeyboardButton(text=label, callback_data=f"evc:{key}:{nature_name}:{new_mask}"))
+    base_kb = guide_nature_keyboard(mon).inline_keyboard
+    return InlineKeyboardMarkup(inline_keyboard=([check_row] if check_row else []) + base_kb)
+
+
+def catch_regions_keyboard(active_region: str | None = None) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
+    if active_region and active_region in REGION_META_CATCH:
+        mons = REGION_META_CATCH[active_region]
+        for i in range(0, len(mons), 3):
+            chunk = mons[i : i + 3]
+            rows.append([
+                InlineKeyboardButton(
+                    text=f"📊 {e['name']}",
+                    callback_data=f"bld:{e['name'].lower().replace(' ', '_')}",
+                )
+                for e in chunk
+            ])
     for i in range(0, len(REGION_ORDER), 3):
         chunk = REGION_ORDER[i : i + 3]
         rows.append(
@@ -519,6 +543,8 @@ def public_help_text() -> str:
         "• <code>/strongto Fire Ground</code> — Cached Pokémon resisting 1 or 2 types\n"
         "• <code>/natures</code> — Pokémon Natures cheatsheet\n"
         "• <code>/catch [region]</code> — Meta Pokémon catching guide + pre-evo moves\n"
+        "• <code>/move &lt;name&gt;</code> — Move type, power, accuracy &amp; usage\n"
+        "• <code>/matchup &lt;p1&gt; &lt;p2&gt;</code> — Quick speed &amp; STAB matchup check\n"
         "• <code>/feedback &lt;msg&gt;</code> — Suggest updates or report data (reply to @Pokeveebot proof)\n"
         "• <code>/stats</code> — Meta stats &amp; top synced moves\n"
         "• <code>/rankings</code> — Battle leaderboard from synced matches\n"
@@ -549,9 +575,12 @@ def admin_help_text() -> str:
         "• <code>/fund</code> — Check Event / Mini-Game Fund balance (1%)\n"
         "• <code>/drawguide</code> — Step-by-step lottery draw guide\n"
         "• <code>/answers</code> — List latest 30 saved /answer entries\n"
-        "• <code>/setanswer &lt;id|name&gt;</code> — Overwrite cached /answer\n\n"
+        "• <code>/setanswer &lt;id|name&gt;</code> — Overwrite cached /answer\n"
+        "• <code>/weeklyreport</code> — Post meta summary to Auto Logs\n\n"
         "<b>Owner Only:</b>\n"
         "• <code>/botstats</code> — Registered users, groups &amp; bot analytics\n"
+        "• <code>/feedbacks</code> — View saved user feedback notes\n"
+        "• <code>/seedsil [n]</code> — Pre-seed silhouette hashes (#1..N)\n"
         "• <code>/resetanswers</code> — Clear all cached /answer entries\n"
         "• <code>/setlogs [chat_id]</code> / <code>/clearlogs</code> — Auto Logs group\n"
         "• <code>/setbackup [chat_id]</code> / <code>/clearbackup</code> — Daily Backup group\n"
@@ -631,8 +660,164 @@ async def cb_nature_guide(callback: CallbackQuery) -> None:
         return
     text = render_dm_nature_result(mon, nat_name)
     if callback.message:
-        await callback.message.edit_text(text, reply_markup=guide_nature_keyboard(mon))
+        await callback.message.edit_text(text, reply_markup=ev_checklist_keyboard(mon, nat_name, 0))
     await callback.answer()
+
+
+@dp.callback_query(F.data.startswith("evc:"))
+async def cb_ev_checklist(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) != 4:
+        await callback.answer()
+        return
+    _, key, nat_name, mask_str = parts
+    mask = int(mask_str) if mask_str.isdigit() else 0
+    mon = await dex.get_pokemon(key.replace("_", " "))
+    if not mon:
+        await callback.answer("Pokémon not found.", show_alert=True)
+        return
+    if callback.message:
+        await callback.message.edit_reply_markup(reply_markup=ev_checklist_keyboard(mon, nat_name, mask))
+    await callback.answer("EV milestone updated!")
+
+
+@dp.message(Command("move"))
+async def cmd_move(message: Message) -> None:
+    import httpx
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer("Usage: <code>/move Earthquake</code>")
+        return
+    raw_name = parts[1].strip()
+    slug = raw_name.lower().replace(" ", "-")
+    try:
+        async with httpx.AsyncClient(timeout=10.0) as client:
+            resp = await client.get(f"https://pokeapi.co/api/v2/move/{slug}")
+            if resp.status_code != 200:
+                await message.answer(f"Move <b>{html.escape(raw_name)}</b> not found.")
+                return
+            data = resp.json()
+    except Exception as exc:
+        logging.warning("Move lookup failed: %s", exc)
+        await message.answer("Could not fetch move data right now. Try again shortly.")
+        return
+    m_name = data.get("name", slug).replace("-", " ").title()
+    m_type = (data.get("type") or {}).get("name", "normal").title()
+    m_class = (data.get("damage_class") or {}).get("name", "status").title()
+    power = data.get("power")
+    acc = data.get("accuracy")
+    pp = data.get("pp")
+    usage = 0
+    try:
+        for row in db.get_top_moves(limit=50):
+            if row["name"].lower() == m_name.lower():
+                usage = row["count"]
+                break
+    except Exception:
+        pass
+    lines = [
+        f"<b>{html.escape(m_name)}</b> · {TYPE_EMOJI.get(m_type, '')} {m_type} ({m_class})",
+        f"• <b>Power:</b> {power if power is not None else '—'} | <b>Accuracy:</b> {f'{acc}%' if acc is not None else '—'} | <b>PP:</b> {pp if pp is not None else '—'}",
+    ]
+    if usage:
+        lines.append(f"• <b>Synced @Pokeveebot Usage:</b> {usage}×")
+    if m_class == "Status":
+        lines.append("<i>Note: Status moves may behave differently in @Pokeveebot.</i>")
+    await message.answer("\n".join(lines))
+
+
+@dp.message(Command("matchup"))
+async def cmd_matchup(message: Message) -> None:
+    parts = (message.text or "").split(maxsplit=2)
+    if len(parts) < 3:
+        await message.answer("Usage: <code>/matchup Garchomp Charizard</code>")
+        return
+    m1 = await dex.get_pokemon(parts[1])
+    m2 = await dex.get_pokemon(parts[2])
+    if not m1 or not m2:
+        await message.answer("Could not find one or both Pokémon.")
+        return
+    s1, s2 = m1["stats"]["spe"], m2["stats"]["spe"]
+    spd_line = (
+        f"<b>{html.escape(m1['name'])}</b> outspeeds ({s1} vs {s2})"
+        if s1 > s2
+        else (f"<b>{html.escape(m2['name'])}</b> outspeeds ({s2} vs {s1})" if s2 > s1 else f"Speed tie ({s1} vs {s2})")
+    )
+    p1 = get_defensive_profile(m1["types"])
+    p2 = get_defensive_profile(m2["types"])
+    def best_mult(atk_types: list[str], def_prof: dict) -> str:
+        best = 1.0
+        best_t = ""
+        for t in atk_types:
+            if t in def_prof["quad_weak"] and best < 4.0:
+                best, best_t = 4.0, t
+            elif t in def_prof["weak"] and best < 2.0:
+                best, best_t = 2.0, t
+        return f"{best:.0f}× ({best_t})" if best >= 2.0 else "1× (neutral)"
+    await message.answer(
+        f"⚔️ <b>Matchup: {html.escape(m1['name'])} vs {html.escape(m2['name'])}</b>\n\n"
+        f"• <b>Speed:</b> {spd_line}\n"
+        f"• <b>{html.escape(m1['name'])} STAB vs {html.escape(m2['name'])}:</b> {best_mult(m1['types'], p2)}\n"
+        f"• <b>{html.escape(m2['name'])} STAB vs {html.escape(m1['name'])}:</b> {best_mult(m2['types'], p1)}"
+    )
+
+
+@dp.message(Command("weeklyreport"))
+async def cmd_weeklyreport(message: Message, bot: Bot) -> None:
+    if not message.from_user or not db.is_bot_admin(message.from_user.id):
+        return
+    st = db.get_stats()
+    top = db.get_top_moves(limit=5)
+    lines = [
+        "📊 <b>Pokévee Dex — Weekly Meta Report</b>\n",
+        f"• <b>Cached Pokémon:</b> {st.get('pokemon_count', 0)}",
+        f"• <b>Synced Battles:</b> {st.get('battles_count', 0)}",
+        f"• <b>Synced Moves:</b> {st.get('moves_count', 0)}",
+    ]
+    if top:
+        lines.append("\n<b>Top Synced Moves:</b>")
+        for r in top:
+            lines.append(f"• {html.escape(r['name'])} — {r['count']}×")
+    report = "\n".join(lines)
+    await message.answer(report)
+    await send_log(bot, report)
+
+
+@dp.message(Command("seedsil"))
+async def cmd_seedsil(message: Message) -> None:
+    import httpx
+    if not message.from_user or message.from_user.id != settings.owner_telegram_id:
+        return
+    parts = (message.text or "").split(maxsplit=1)
+    limit = 50
+    if len(parts) == 2 and parts[1].strip().isdigit():
+        limit = max(1, min(200, int(parts[1].strip())))
+    status_msg = await message.answer(f"⏳ Seeding silhouette hashes for Dex #1–{limit}...")
+    raw_sil = db.get_setting("silhouette_cache")
+    sil_map = json.loads(raw_sil) if raw_sil else {}
+    if not isinstance(sil_map, dict):
+        sil_map = {}
+    added = 0
+    async with httpx.AsyncClient(timeout=8.0) as client:
+        for dex_id in range(1, limit + 1):
+            try:
+                meta = await client.get(f"https://pokeapi.co/api/v2/pokemon/{dex_id}")
+                if meta.status_code != 200:
+                    continue
+                name = meta.json().get("name", f"#{dex_id}").replace("-", " ").title()
+                art = await client.get(
+                    f"https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/official-artwork/{dex_id}.png"
+                )
+                if art.status_code != 200:
+                    continue
+                h = compute_silhouette_hash(art.content)
+                if h:
+                    sil_map[h] = name
+                    added += 1
+            except Exception:
+                continue
+    db.set_setting("silhouette_cache", json.dumps(sil_map, ensure_ascii=False))
+    await status_msg.edit_text(f"✅ Seeded <b>{added}</b> silhouette hashes (total cached: <b>{len(sil_map)}</b>).")
 
 
 @dp.message(Command("feedback"))
@@ -722,7 +907,7 @@ async def cmd_catch(message: Message) -> None:
     if len(parts) == 2:
         region_key = resolve_region_key(parts[1])
         if region_key:
-            await message.answer(render_region_catch(region_key), reply_markup=catch_regions_keyboard())
+            await message.answer(render_region_catch(region_key), reply_markup=catch_regions_keyboard(region_key))
             return
         await message.answer(
             "Unknown region. Choose a region below (e.g. <code>/catch sinnoh</code>):",
@@ -743,7 +928,7 @@ async def cb_catch_region(callback: CallbackQuery) -> None:
         await callback.answer("Region not found.", show_alert=True)
         return
     if callback.message:
-        await callback.message.edit_text(render_region_catch(region_key), reply_markup=catch_regions_keyboard())
+        await callback.message.edit_text(render_region_catch(region_key), reply_markup=catch_regions_keyboard(region_key))
     await callback.answer()
 
 
@@ -757,11 +942,27 @@ async def cmd_help(message: Message) -> None:
 
 
 @dp.message(Command("adminhelp"))
-async def cmd_adminhelp(message: Message) -> None:
+async def cmd_adminhelp(message: Message, bot: Bot) -> None:
     uid = message.from_user.id if message.from_user else None
     if not uid or not db.is_bot_admin(uid):
         await message.answer("⛔ This command is for Bot Admins and the Owner only.")
         return
+    if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        try:
+            await bot.send_message(
+                chat_id=uid,
+                text=admin_help_text(),
+                reply_markup=help_buttons(uid, is_admin_view=True),
+            )
+            note = await message.answer("🛡️ Admin Help sent to your DM.")
+            await asyncio.sleep(10)
+            try:
+                await note.delete()
+            except Exception:
+                pass
+            return
+        except Exception:
+            pass
     await message.answer(
         admin_help_text(),
         reply_markup=help_buttons(uid, is_admin_view=True),
