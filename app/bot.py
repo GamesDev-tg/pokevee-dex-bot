@@ -518,6 +518,7 @@ def public_help_text() -> str:
         "• <code>/strongto Fire Ground</code> — Cached Pokémon resisting 1 or 2 types\n"
         "• <code>/natures</code> — Pokémon Natures cheatsheet\n"
         "• <code>/catch [region]</code> — Meta Pokémon catching guide + pre-evo moves\n"
+        "• <code>/feedback &lt;msg&gt;</code> — Suggest updates or report data (reply to @Pokeveebot proof)\n"
         "• <code>/stats</code> — Meta stats &amp; top synced moves\n"
         "• <code>/rankings</code> — Battle leaderboard from synced matches\n"
         "• <code>/gstatus</code> — Active 99/1 lottery status &amp; progress bar\n"
@@ -628,6 +629,47 @@ async def cb_nature_guide(callback: CallbackQuery) -> None:
     if callback.message:
         await callback.message.edit_text(text, reply_markup=guide_nature_keyboard(mon))
     await callback.answer()
+
+
+@dp.message(Command("feedback"))
+async def cmd_feedback(message: Message, bot: Bot) -> None:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await message.answer(
+            "<b>Send Feedback for Pokévee Dex</b>\n"
+            "Usage: <code>/feedback &lt;your suggestion or bug&gt;</code>\n\n"
+            "<i>For wrong moves, stats, or /answer reports, reply to the forwarded "
+            "@Pokeveebot message as proof when running /feedback.</i>"
+        )
+        return
+    fb_text = parts[1].strip()
+    user = message.from_user
+    who = html.escape(user.full_name) if user else "Unknown"
+    uid = user.id if user else 0
+    uname = f"@{user.username}" if (user and user.username) else "no username"
+    has_proof = bool(message.reply_to_message)
+    proof_note = "Yes (replied message attached)" if has_proof else "No (ask user for @Pokeveebot proof if needed)"
+    log_msg = (
+        f"💬 <b>User Feedback</b> from {who} ({html.escape(uname)}, <code>{uid}</code>) "
+        f"in <code>{message.chat.id}</code>\n"
+        f"• <b>Proof:</b> {proof_note}\n"
+        f"• <b>Message:</b> {html.escape(fb_text)}"
+    )
+    await send_log(bot, log_msg)
+    logs_chat_id = db.get_logs_chat_id()
+    if logs_chat_id and message.reply_to_message:
+        try:
+            await message.reply_to_message.forward(chat_id=logs_chat_id)
+        except Exception as exc:
+            logging.warning("Could not forward feedback proof: %s", exc)
+    await message.answer(
+        "✅ Thanks! Your feedback has been sent for review.\n"
+        + (
+            "<i>Proof attached.</i>"
+            if has_proof
+            else "<i>If this is about a move, stat, or wrong /answer, please also reply to the @Pokeveebot message as proof next time.</i>"
+        )
+    )
 
 
 @dp.message(Command("catch"))
