@@ -768,6 +768,21 @@ async def cmd_adminhelp(message: Message) -> None:
     )
 
 
+@dp.message(Command("del", "delete"))
+async def cmd_owner_delete(message: Message) -> None:
+    if not message.from_user or message.from_user.id != settings.owner_telegram_id:
+        return
+    if message.reply_to_message:
+        try:
+            await message.reply_to_message.delete()
+        except Exception as exc:
+            logging.debug("Owner /del target failed: %s", exc)
+    try:
+        await message.delete()
+    except Exception as exc:
+        logging.debug("Owner /del command delete failed: %s", exc)
+
+
 @dp.callback_query(F.data == "del:msg")
 async def cb_delete_message(callback: CallbackQuery) -> None:
     if callback.message:
