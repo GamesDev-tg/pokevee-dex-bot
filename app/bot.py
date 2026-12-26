@@ -2109,7 +2109,57 @@ async def main() -> None:
         except Exception as exc:
             logging.warning("Auto /guess error: %s", exc)
 
-    asyncio.create_task(start_readonly_listener(_on_live_battle))
+    async def _on_pd_received(
+        chat_id: int, user_id: int, username: str | None, full_name: str, amount: int
+    ) -> None:
+        try:
+            g = db.get_active_giveaway(chat_id)
+            if not g:
+                return
+            price = int(g.get("pokedollars_each") or g.get("pearls_each") or 0)
+            if price <= 0:
+                return
+            count = amount // price
+            if count <= 0:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=(
+                        f"Received <b>{amount:,} PD</b> from <b>{html.escape(full_name)}</b>, "
+                        f"but minimum ticket price is <b>{price:,} PD</b>."
+                    ),
+                )
+                return
+            tickets = db.assign_tickets(g["id"], user_id, username, full_name, count, settings.owner_telegram_id)
+            if not tickets:
+                summary = db.get_ticket_summary(g["id"], prize_pct=99)
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text=(
+                        f"Received <b>{amount:,} PD</b> from <b>{html.escape(full_name)}</b>, "
+                        f"but not enough tickets remain (remaining: <b>{summary.get('remaining', 0)}</b>)."
+                    ),
+                )
+                return
+            summary = db.get_ticket_summary(g["id"], prize_pct=99)
+            t_range = f"#{tickets[0]}" if len(tickets) == 1 else f"#{tickets[0]}–#{tickets[-1]}"
+            await bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    f"Verified <b>{amount:,} PD</b> deposit!\n"
+                    f"Assigned <b>{len(tickets)}</b> ticket(s) (<code>{t_range}</code>) to <b>{html.escape(full_name)}</b>.\n"
+                    f"• Sold: <b>{summary['sold']} / {summary['total_tickets']}</b> · "
+                    f"Prize Pool (99%): <b>{summary['prize_pool']:,}</b> · Event Fund (1%): <b>{summary['fund_cut']:,}</b>"
+                ),
+            )
+            await send_log(
+                bot,
+                f"Auto-sold {len(tickets)} ticket(s) ({t_range}) to {html.escape(full_name)} "
+                f"(<code>{user_id}</code>) for {amount:,} PD in <code>{chat_id}</code>.",
+            )
+        except Exception as exc:
+            logging.warning("Auto PD ticket assignment error: %s", exc)
+
+    asyncio.create_task(start_readonly_listener(_on_live_battle, on_pd_received=_on_pd_received))
 
     if settings.webhook_url:
         from aiohttp import web

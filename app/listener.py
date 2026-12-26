@@ -20,6 +20,7 @@ async def start_readonly_listener(
     on_battle_message: Callable[[int, int, str], Awaitable[dict]],
     on_guess_photo: Callable[[int, int, bytes, str], Awaitable[None]] | None = None,
     guess_group_username: str = "pokeveeguess",
+    on_pd_received: Callable[[int, int, str | None, str, int], Awaitable[None]] | None = None,
 ) -> None:
     if not (settings.tg_api_id and settings.tg_api_hash and settings.tg_session):
         logger.info("Read-only Telethon listener disabled (TG_API_ID / TG_API_HASH / TG_SESSION not set).")
@@ -52,6 +53,39 @@ async def start_readonly_listener(
                 return
             text = event.raw_text or ""
             if not text.strip():
+                return
+
+            # Cheat-proof auto lottery ticket selling on verified @Pokeveebot "Poke dollars sent"
+            if (
+                on_pd_received
+                and isinstance(event, events.NewMessage.Event)
+                and "poke dollars sent" in text.lower()
+            ):
+                try:
+                    import re
+
+                    give_msg = await event.get_reply_message()
+                    if not give_msg or give_msg.edit_date is not None:
+                        return
+                    m = re.match(r"^/give\s+(\d+)\s*$", (give_msg.raw_text or "").strip(), re.IGNORECASE)
+                    if not m:
+                        return
+                    amount = int(m.group(1))
+                    if amount <= 0:
+                        return
+                    recv_msg = await give_msg.get_reply_message()
+                    if not recv_msg or recv_msg.sender_id != settings.owner_telegram_id:
+                        return
+                    giver = await give_msg.get_sender()
+                    if not giver:
+                        return
+                    giver_username = getattr(giver, "username", None)
+                    giver_name = " ".join(
+                        p for p in (getattr(giver, "first_name", ""), getattr(giver, "last_name", "")) if p
+                    ).strip() or f"User {giver.id}"
+                    asyncio.create_task(on_pd_received(event.chat_id, giver.id, giver_username, giver_name, amount))
+                except Exception as exc:
+                    logger.warning("PD transfer listener error: %s", exc)
                 return
 
             # Auto-answer /guess silhouettes strictly in Pokévee Guess Group (non-blocking)
