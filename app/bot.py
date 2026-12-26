@@ -1738,15 +1738,30 @@ async def cb_tpin_timer(callback: CallbackQuery, bot: Bot) -> None:
 async def cmd_unpin(message: Message, bot: Bot) -> None:
     if not message.from_user:
         return
+    if message.reply_to_message:
+        target_id = message.reply_to_message.message_id
+        try:
+            await bot.unpin_chat_message(chat_id=message.chat.id, message_id=target_id)
+        except Exception as exc:
+            await message.answer(f"Could not unpin: <code>{html.escape(str(exc))}</code>")
+            return
+        db.clear_active_pin(message.chat.id, target_id)
+        await message.answer("Replied battle message unpinned.")
+        await send_log(
+            bot,
+            f"Battle unpinned (msg <code>{target_id}</code>) in <code>{message.chat.id}</code> "
+            f"by {html.escape(message.from_user.full_name)}.",
+        )
+        return
     active = db.get_active_pin(message.chat.id)
     if not active:
-        await message.answer("No active pinned battle found for this chat.")
+        await message.answer("No active pinned battle found for this chat. Reply to a pinned battle with <code>/unpin</code> to unpin it directly.")
         return
     try:
         await bot.unpin_chat_message(chat_id=message.chat.id, message_id=active["message_id"])
     except Exception as exc:
         logging.warning("Unpin error: %s", exc)
-    db.clear_active_pin(message.chat.id)
+    db.clear_active_pin(message.chat.id, active["message_id"])
     await message.answer("Active battle message unpinned.")
     await send_log(bot, f"Battle unpinned in <code>{message.chat.id}</code> by {html.escape(message.from_user.full_name)}.")
 

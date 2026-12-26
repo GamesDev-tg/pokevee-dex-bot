@@ -281,6 +281,16 @@ class Database:
                         conn._conn.rollback()
                     except Exception:
                         pass
+                # Safe one-time PK migration for active_pins -> (chat_id, message_id)
+                try:
+                    conn.execute("ALTER TABLE active_pins DROP CONSTRAINT IF EXISTS active_pins_pkey")
+                    conn.execute("ALTER TABLE active_pins ADD PRIMARY KEY (chat_id, message_id)")
+                    conn.commit()
+                except Exception:
+                    try:
+                        conn._conn.rollback()
+                    except Exception:
+                        pass
             return
         with self._conn() as conn:
             conn.executescript(
