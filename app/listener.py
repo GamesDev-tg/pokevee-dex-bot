@@ -36,13 +36,23 @@ async def start_readonly_listener(
     target_username = settings.pokevee_bot_username.lower()
     client = TelegramClient(StringSession(settings.tg_session), settings.tg_api_id, settings.tg_api_hash)
     seen_active_pins: set[tuple[int, int]] = set()
+    seen_ended_battles: set[tuple[int, int]] = set()
+    seen_pd_events: set[tuple[int, int]] = set()
     pin_failures: dict[tuple[int, int], int] = {}
+
+    def _prune_set(s: set[tuple[int, int]], max_size: int = 500) -> None:
+        if len(s) > max_size:
+            for item in list(s)[: len(s) - max_size // 2]:
+                s.discard(item)
 
     @client.on(events.NewMessage(incoming=True))
     @client.on(events.MessageEdited(incoming=True))
     async def _on_new_message(event) -> None:
         try:
             if not event.is_group:
+                return
+            text = event.raw_text or getattr(event.message, "message", "") or ""
+            if not text.strip():
                 return
             sender = await event.get_sender()
             if not sender:
@@ -51,9 +61,6 @@ async def start_readonly_listener(
             first_name = (getattr(sender, "first_name", None) or "").lower()
             if username != target_username and "pokevee" not in first_name and "pokévee" not in first_name:
                 return
-            text = event.raw_text or ""
-            if not text.strip():
-                return
 
             # Cheat-proof auto lottery ticket selling on verified @Pokeveebot "Poke dollars sent"
             if (
@@ -61,6 +68,9 @@ async def start_readonly_listener(
                 and isinstance(event, events.NewMessage.Event)
                 and "poke dollars sent" in text.lower()
             ):
+                pd_key = (event.chat_id, event.id)
+                if pd_key in seen_pd_events:
+                    return
                 try:
                     import re
 
@@ -79,6 +89,8 @@ async def start_readonly_listener(
                     giver = await give_msg.get_sender()
                     if not giver:
                         return
+                    seen_pd_events.add(pd_key)
+                    _prune_set(seen_pd_events)
                     giver_username = getattr(giver, "username", None)
                     giver_name = " ".join(
                         p for p in (getattr(giver, "first_name", ""), getattr(giver, "last_name", "")) if p
@@ -114,26 +126,33 @@ async def start_readonly_listener(
                 return
             key = (event.chat_id, event.id)
             if parsed.state == "battle_start":
-                if key in seen_active_pins:
+                if key in seen_active_pins or key in seen_ended_battles:
                     return
                 res = await on_battle_message(event.chat_id, event.id, text)
                 action = res.get("action") if isinstance(res, dict) else None
                 if action == "pinned":
                     seen_active_pins.add(key)
+                    _prune_set(seen_active_pins)
                     pin_failures.pop(key, None)
                 elif action == "pin_failed":
                     attempts = pin_failures.get(key, 0) + 1
                     pin_failures[key] = attempts
                     if attempts >= 5:
                         seen_active_pins.add(key)
+                        _prune_set(seen_active_pins)
                 return
             if parsed.state == "battle_end":
+                if key in seen_ended_battles:
+                    return
+                seen_ended_battles.add(key)
+                _prune_set(seen_ended_battles)
                 seen_active_pins.discard(key)
                 pin_failures.pop(key, None)
                 await on_battle_message(event.chat_id, event.id, text)
         except Exception as exc:
             logger.warning("Listener message error: %s", exc)
 
+    backoff = 5
     while True:
         try:
             if not client.is_connected():
@@ -142,8 +161,10 @@ async def start_readonly_listener(
                 logger.warning("Telethon session is not authorized. Listener disabled.")
                 return
             logger.info("Read-only Telethon listener started (watching @%s).", settings.pokevee_bot_username)
+            backoff = 5
             await client.run_until_disconnected()
-            logger.warning("Telethon listener disconnected; reconnecting in 5s...")
+            logger.warning("Telethon listener disconnected; reconnecting in %ss...", backoff)
         except Exception as exc:
-            logger.warning("Telethon listener error: %s; reconnecting in 5s...", exc)
-        await asyncio.sleep(5)
+            logger.warning("Telethon listener error: %s; reconnecting in %ss...", exc, backoff)
+        await asyncio.sleep(backoff)
+        backoff = min(60, backoff * 2)
