@@ -124,7 +124,7 @@ async def start_readonly_listener(
                 elif action == "pin_failed":
                     attempts = pin_failures.get(key, 0) + 1
                     pin_failures[key] = attempts
-                    if attempts >= 2:
+                    if attempts >= 5:
                         seen_active_pins.add(key)
                 return
             if parsed.state == "battle_end":
