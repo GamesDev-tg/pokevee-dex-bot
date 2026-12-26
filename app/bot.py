@@ -572,7 +572,10 @@ def help_buttons(user_id: int | None, is_admin_view: bool = False) -> InlineKeyb
             btn_row.append(InlineKeyboardButton(text="🛡️ Admin Help", callback_data="help:admin"))
         rows.append(btn_row)
     rows.append([InlineKeyboardButton(text="Add to Your Group", url=f"https://t.me/{settings.bot_username}?startgroup=true")])
-    rows.append([InlineKeyboardButton(text="💬 Support Group", url="https://t.me/pokeveedex")])
+    rows.append([
+        InlineKeyboardButton(text="💬 Support Group", url="https://t.me/pokeveedex"),
+        InlineKeyboardButton(text="🗑️ Close", callback_data="del:msg"),
+    ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -765,13 +768,35 @@ async def cmd_adminhelp(message: Message) -> None:
     )
 
 
+@dp.callback_query(F.data == "del:msg")
+async def cb_delete_message(callback: CallbackQuery) -> None:
+    if callback.message:
+        try:
+            await callback.message.delete()
+        except Exception as exc:
+            logging.debug("Delete message skipped: %s", exc)
+            await callback.answer("Could not delete (check bot permissions).", show_alert=True)
+            return
+    await callback.answer()
+
+
 @dp.callback_query(F.data == "help:public")
 async def cb_help_public(callback: CallbackQuery) -> None:
     uid = callback.from_user.id if callback.from_user else None
-    await callback.message.answer(
-        public_help_text(),
-        reply_markup=help_buttons(uid, is_admin_view=False),
-    )
+    if callback.message:
+        try:
+            await callback.message.edit_text(
+                public_help_text(),
+                reply_markup=help_buttons(uid, is_admin_view=False),
+            )
+            await callback.answer()
+            return
+        except Exception:
+            pass
+        await callback.message.answer(
+            public_help_text(),
+            reply_markup=help_buttons(uid, is_admin_view=False),
+        )
     await callback.answer()
 
 
