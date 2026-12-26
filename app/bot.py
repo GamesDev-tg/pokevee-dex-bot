@@ -23,6 +23,7 @@ from aiogram.types import (
 
 from app.config import settings
 from app.db import Database, split_prize_pool, today_iso
+from app.meta_catch import REGION_LABELS, REGION_ORDER, render_region_catch, resolve_region_key
 from app.parser import parse_pokevee_message
 from app.pokedex import (
     NATURES_CHEATSHEET,
@@ -309,11 +310,70 @@ def build_buttons(name: str) -> InlineKeyboardMarkup:
             InlineKeyboardButton(text="Final Stats", callback_data=f"fst:{key}"),
             InlineKeyboardButton(text="More EV / Nature Builds", callback_data=f"evs:{key}"),
         ],
+        [
+            InlineKeyboardButton(
+                text="DM Nature & EV Guide",
+                url=f"https://t.me/{settings.bot_username}?start=guide_{key}",
+            )
+        ],
     ]
     forms = get_available_forms(name)
     if forms:
         base = name.strip().lower().split("-")[0].split()[0]
         rows.append([InlineKeyboardButton(text=f"Forms ({len(forms)})", callback_data=f"frm:{base}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def guide_nature_keyboard(mon: dict) -> InlineKeyboardMarkup:
+    key = mon["name"].lower().replace(" ", "_")
+    s = mon["stats"]
+    if s["atk"] >= s["spa"] + 15:
+        choices = ["Jolly", "Adamant", "Brave", "Impish", "Careful", "Hardy"]
+    elif s["spa"] >= s["atk"] + 15:
+        choices = ["Timid", "Modest", "Quiet", "Bold", "Calm", "Hardy"]
+    else:
+        choices = ["Hasty", "Naive", "Jolly", "Timid", "Adamant", "Modest"]
+    rows = [
+        [
+            InlineKeyboardButton(text=choices[0], callback_data=f"nat:{key}:{choices[0]}"),
+            InlineKeyboardButton(text=choices[1], callback_data=f"nat:{key}:{choices[1]}"),
+            InlineKeyboardButton(text=choices[2], callback_data=f"nat:{key}:{choices[2]}"),
+        ],
+        [
+            InlineKeyboardButton(text=choices[3], callback_data=f"nat:{key}:{choices[3]}"),
+            InlineKeyboardButton(text=choices[4], callback_data=f"nat:{key}:{choices[4]}"),
+            InlineKeyboardButton(text=choices[5], callback_data=f"nat:{key}:{choices[5]}"),
+        ],
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def render_dm_nature_result(mon: dict, nature_name: str) -> str:
+    fs100 = calc_final_stats(mon["stats"], mon["ev_spread"], nature_name, level=100)
+    fs50 = calc_final_stats(mon["stats"], mon["ev_spread"], nature_name, level=50)
+    labels = [("hp", "HP"), ("atk", "Atk"), ("def", "Def"), ("spa", "SpA"), ("spd", "SpD"), ("spe", "Spe")]
+    lines = [
+        f"<b>{html.escape(mon['name'])} — EV &amp; IV Guide ({html.escape(nature_name)})</b>",
+        f"{format_types(mon['types'])} · <b>Role:</b> {html.escape(mon['role'])}\n",
+        f"• <b>EV Spread:</b> <code>{html.escape(mon['ev_spread'])}</code>",
+        f"• <b>Train Order:</b> <code>{html.escape(ev_priority_line(mon['ev_spread']))}</code>",
+        f"• <b>IV Priority:</b> <code>{html.escape(iv_recommendation(mon))}</code>",
+        f"• <b>Best Item:</b> {html.escape(suggest_item(mon['role']))}\n",
+        "<code>Stat   Lv.50  Lv.100</code>",
+    ]
+    for k, lbl in labels:
+        lines.append(f"<code>{lbl:<5}  {fs50[k]:>5}  {fs100[k]:>6}</code>")
+    lines.append("\n<i>Tip: Focus your first 252 EVs on the stat boosted by your Nature or highest base stat.</i>")
+    return "\n".join(lines)
+
+
+def catch_regions_keyboard() -> InlineKeyboardMarkup:
+    rows: list[list[InlineKeyboardButton]] = []
+    for i in range(0, len(REGION_ORDER), 3):
+        chunk = REGION_ORDER[i : i + 3]
+        rows.append(
+            [InlineKeyboardButton(text=REGION_LABELS[k], callback_data=f"cat:{k}") for k in chunk]
+        )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -457,6 +517,7 @@ def public_help_text() -> str:
         "• <code>/weakto Ice</code> — Cached Pokémon weak to a type\n"
         "• <code>/strongto Fire Ground</code> — Cached Pokémon resisting 1 or 2 types\n"
         "• <code>/natures</code> — Pokémon Natures cheatsheet\n"
+        "• <code>/catch [region]</code> — Meta Pokémon catching guide + pre-evo moves\n"
         "• <code>/stats</code> — Meta stats &amp; top synced moves\n"
         "• <code>/rankings</code> — Battle leaderboard from synced matches\n"
         "• <code>/gstatus</code> — Active 99/1 lottery status &amp; progress bar\n"
@@ -530,6 +591,19 @@ async def cmd_start(message: Message, bot: Bot) -> None:
             f"👤 <b>/start</b> by {html.escape(user.full_name)} ({html.escape(uname)}, <code>{user.id}</code>) "
             f"in <code>{message.chat.id}</code>",
         )
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].startswith("guide_"):
+        mon_query = parts[1][len("guide_") :].replace("_", " ")
+        mon = await dex.get_pokemon(mon_query)
+        if mon:
+            await message.answer(
+                f"<b>{html.escape(mon['name'])} — Choose Your Nature</b>\n"
+                f"Recommended: <b>{html.escape(mon['nature'])}</b>\n"
+                f"EVs: <code>{html.escape(mon['ev_spread'])}</code>\n\n"
+                "Tap the Nature your Pokémon has to see exact Lv.50/100 stats and training order:",
+                reply_markup=guide_nature_keyboard(mon),
+            )
+            return
     await message.answer(
         f"⚡ <b>Welcome to Pokévee Dex (@{html.escape(settings.bot_username)})</b>\n"
         f"Your <b>@{html.escape(settings.pokevee_bot_username)}</b> EV, counter &amp; battle companion.\n\n"
@@ -537,6 +611,54 @@ async def cmd_start(message: Message, bot: Bot) -> None:
         f"Inline: <code>@{html.escape(settings.bot_username)} garchomp</code>",
         reply_markup=help_buttons(uid, is_admin_view=False),
     )
+
+
+@dp.callback_query(F.data.startswith("nat:"))
+async def cb_nature_guide(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) != 3:
+        await callback.answer("Invalid selection.", show_alert=True)
+        return
+    _, key, nat_name = parts
+    mon = await dex.get_pokemon(key.replace("_", " "))
+    if not mon:
+        await callback.answer("Pokémon not found.", show_alert=True)
+        return
+    text = render_dm_nature_result(mon, nat_name)
+    if callback.message:
+        await callback.message.edit_text(text, reply_markup=guide_nature_keyboard(mon))
+    await callback.answer()
+
+
+@dp.message(Command("catch"))
+async def cmd_catch(message: Message) -> None:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2:
+        region_key = resolve_region_key(parts[1])
+        if region_key:
+            await message.answer(render_region_catch(region_key), reply_markup=catch_regions_keyboard())
+            return
+        await message.answer(
+            "Unknown region. Choose a region below (e.g. <code>/catch sinnoh</code>):",
+            reply_markup=catch_regions_keyboard(),
+        )
+        return
+    await message.answer(
+        "<b>Regional Meta Catching Guide</b>\n"
+        "Pick a region to see top battle-worthy Pokémon to catch and key pre-evolution moves:",
+        reply_markup=catch_regions_keyboard(),
+    )
+
+
+@dp.callback_query(F.data.startswith("cat:"))
+async def cb_catch_region(callback: CallbackQuery) -> None:
+    region_key = (callback.data or "").split(":", 1)[1]
+    if region_key not in REGION_LABELS:
+        await callback.answer("Region not found.", show_alert=True)
+        return
+    if callback.message:
+        await callback.message.edit_text(render_region_catch(region_key), reply_markup=catch_regions_keyboard())
+    await callback.answer()
 
 
 @dp.message(Command("help"))
