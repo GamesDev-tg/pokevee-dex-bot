@@ -310,6 +310,30 @@ def make_stat_bar(value: int, max_ref: int = 150, width: int = 10) -> str:
     return "█" * filled + "░" * (width - filled)
 
 
+def stat_stars(value: int) -> str:
+    if value >= 120:
+        return "★★★★★"
+    if value >= 95:
+        return "★★★★☆"
+    if value >= 75:
+        return "★★★☆☆"
+    if value >= 55:
+        return "★★☆☆☆"
+    return "★☆☆☆☆"
+
+
+def iv_recommendation(mon: dict) -> str:
+    role = mon.get("role", "").lower()
+    s = mon["stats"]
+    if "trick room" in role:
+        return "31 HP / 31 Atk/SpA / 31 Def / 31 SpD / 0 Spe"
+    if s["atk"] >= s["spa"] + 25:
+        return "31 HP / 31 Atk / 31 Def / 31 SpD / 31 Spe (SpA optional)"
+    if s["spa"] >= s["atk"] + 25:
+        return "31 HP / 31 Def / 31 SpA / 31 SpD / 31 Spe (Atk optional)"
+    return "31 All (Mixed/Balanced)"
+
+
 def suggest_item(role: str) -> str:
     r = role.lower()
     if "fast physical" in r:

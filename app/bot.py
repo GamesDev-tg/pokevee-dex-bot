@@ -33,8 +33,10 @@ from app.pokedex import (
     ev_priority_line,
     explain_ev_build,
     get_available_forms,
+    iv_recommendation,
     make_stat_bar,
     speed_tiers,
+    stat_stars,
     suggest_item,
 )
 from app.types_chart import COUNTER_MOVE_HINTS, TYPE_EMOJI, get_defensive_profile, normalize_type
@@ -133,14 +135,16 @@ def render_build_card(mon: dict) -> str:
         f"<b>{dex_str}{html.escape(mon['name'])}</b> · {format_types(mon['types'])}\n"
         f"<b>BST:</b> {bst} · <b>Role:</b> {html.escape(mon['role'])}\n\n"
         f"<b>Base Stats</b>\n"
-        f"<code>HP </code> <code>{make_stat_bar(s['hp'])}</code> <b>{s['hp']}</b>\n"
-        f"<code>Atk</code> <code>{make_stat_bar(s['atk'])}</code> <b>{s['atk']}</b>\n"
-        f"<code>Def</code> <code>{make_stat_bar(s['def'])}</code> <b>{s['def']}</b>\n"
-        f"<code>SpA</code> <code>{make_stat_bar(s['spa'])}</code> <b>{s['spa']}</b>\n"
-        f"<code>SpD</code> <code>{make_stat_bar(s['spd'])}</code> <b>{s['spd']}</b>\n"
-        f"<code>Spe</code> <code>{make_stat_bar(s['spe'])}</code> <b>{s['spe']}</b>\n\n"
-        f"<b>Recommended EV Build</b>\n"
+        f"<code>HP </code> <code>{make_stat_bar(s['hp'])}</code> <b>{s['hp']}</b> {stat_stars(s['hp'])}\n"
+        f"<code>Atk</code> <code>{make_stat_bar(s['atk'])}</code> <b>{s['atk']}</b> {stat_stars(s['atk'])}\n"
+        f"<code>Def</code> <code>{make_stat_bar(s['def'])}</code> <b>{s['def']}</b> {stat_stars(s['def'])}\n"
+        f"<code>SpA</code> <code>{make_stat_bar(s['spa'])}</code> <b>{s['spa']}</b> {stat_stars(s['spa'])}\n"
+        f"<code>SpD</code> <code>{make_stat_bar(s['spd'])}</code> <b>{s['spd']}</b> {stat_stars(s['spd'])}\n"
+        f"<code>Spe</code> <code>{make_stat_bar(s['spe'])}</code> <b>{s['spe']}</b> {stat_stars(s['spe'])}\n\n"
+        f"<b>Recommended Build</b>\n"
         f"• <b>EVs:</b> <code>{html.escape(mon['ev_spread'])}</code>\n"
+        f"• <b>Train Order:</b> <code>{html.escape(ev_priority_line(mon['ev_spread']))}</code>\n"
+        f"• <b>IVs:</b> <code>{html.escape(iv_recommendation(mon))}</code>\n"
         f"• <b>Nature:</b> {html.escape(mon['nature'])}\n"
         f"• <b>Item:</b> {html.escape(suggest_item(mon['role']))}\n"
         f"• <b>Why:</b> <i>{html.escape(explain_ev_build(mon))}</i>\n"
