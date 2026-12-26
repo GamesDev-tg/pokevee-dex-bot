@@ -416,13 +416,11 @@ def render_region_catch(region_key: str) -> str:
     label = REGION_LABELS.get(region_key, region_key.title())
     entries = REGION_META_CATCH.get(region_key, [])
     lines = [
-        f"<b>{label} — Best Meta Pokémon to Catch</b>",
-        "<i>Only battle-proven meta picks. Pre-evo moves marked!</i>\n",
+        f"<b>{label} — Top Meta Catches</b>",
+        "<i>Tap a Pokémon button below for full build &amp; moveset.</i>\n",
     ]
     for i, e in enumerate(entries, 1):
-        lines.append(
-            f"<b>{i}. [{e['tier']}] {e['name']}</b> — {e['role']}\n"
-            f"   • <b>Pre-Evo Move:</b> {e['pre_evo_move']}\n"
-            f"   • <i>{e['note']}</i>"
-        )
-    return "\n".join(lines)
+        pre = e.get("pre_evo_move") or ""
+        vital = f" — <b>Pre-Evo:</b> {pre}" if pre and not pre.lower().startswith("none") else ""
+        lines.append(f"<b>{i}. [{e['tier']}] {e['name']}</b> · {e['role']}{vital}\n")
+    return "\n".join(lines).rstrip()
