@@ -25,6 +25,7 @@ from app.config import settings
 from app.db import Database, split_prize_pool, today_iso
 from app.meta_catch import REGION_LABELS, REGION_ORDER, render_region_catch, resolve_region_key
 from app.parser import parse_pokevee_message
+from app.silhouette import compute_silhouette_hash, find_best_silhouette_match
 from app.pokedex import (
     NATURES_CHEATSHEET,
     PokedexService,
@@ -655,6 +656,23 @@ async def cmd_feedback(message: Message, bot: Bot) -> None:
         f"• <b>Proof:</b> {proof_note}\n"
         f"• <b>Message:</b> {html.escape(fb_text)}"
     )
+    try:
+        raw_log = db.get_setting("feedback_log")
+        entries = json.loads(raw_log) if raw_log else []
+        if not isinstance(entries, list):
+            entries = []
+        entries.append({
+            "date": today_iso(),
+            "user_id": uid,
+            "name": user.full_name if user else "Unknown",
+            "username": user.username if user else None,
+            "chat_id": message.chat.id,
+            "has_proof": has_proof,
+            "message": fb_text,
+        })
+        db.set_setting("feedback_log", json.dumps(entries[-200:], ensure_ascii=False))
+    except Exception as exc:
+        logging.warning("Could not persist feedback note: %s", exc)
     await send_log(bot, log_msg)
     logs_chat_id = db.get_logs_chat_id()
     if logs_chat_id and message.reply_to_message:
@@ -670,6 +688,29 @@ async def cmd_feedback(message: Message, bot: Bot) -> None:
             else "<i>If this is about a move, stat, or wrong /answer, please also reply to the @Pokeveebot message as proof next time.</i>"
         )
     )
+
+
+@dp.message(Command("feedbacks"))
+async def cmd_feedbacks(message: Message) -> None:
+    if not message.from_user or message.from_user.id != settings.owner_telegram_id:
+        return
+    try:
+        raw_log = db.get_setting("feedback_log")
+        entries = json.loads(raw_log) if raw_log else []
+    except Exception:
+        entries = []
+    if not entries:
+        await message.answer("No feedback notes recorded yet.")
+        return
+    lines = [f"<b>Saved Feedback Notes (latest {min(15, len(entries))} of {len(entries)})</b>\n"]
+    for i, e in enumerate(reversed(entries[-15:]), 1):
+        proof_tag = " [Proof]" if e.get("has_proof") else ""
+        lines.append(
+            f"{i}. <b>{html.escape(str(e.get('name', 'Unknown')))}</b> "
+            f"(<code>{e.get('user_id', 0)}</code>, {e.get('date', '')}){proof_tag}\n"
+            f"   {html.escape(str(e.get('message', '')))}"
+        )
+    await message.answer("\n".join(lines))
 
 
 @dp.message(Command("catch"))
@@ -1249,6 +1290,20 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         tg_file = await bot.get_file(photo.file_id)
         buf = await bot.download_file(tg_file.file_path)
         img_bytes = buf.read()
+        sil_hash = compute_silhouette_hash(img_bytes)
+        if sil_hash and not force_fresh:
+            try:
+                raw_sil = db.get_setting("silhouette_cache")
+                sil_map = json.loads(raw_sil) if raw_sil else {}
+                if isinstance(sil_map, dict):
+                    match = find_best_silhouette_match(sil_hash, sil_map, max_distance=8)
+                    if match:
+                        matched_name, _dist = match
+                        db.set_setting(cache_key, matched_name)
+                        await message.answer(f"Pokemon: <b>{html.escape(matched_name)}</b>")
+                        return
+            except Exception as exc:
+                logging.debug("Silhouette lookup skipped: %s", exc)
         b64_img = base64.b64encode(img_bytes).decode("ascii")
 
         payload = {
@@ -1340,6 +1395,16 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
             return
         db.set_setting(cache_key, name)
         db.set_setting(f"last_img_key:{message.chat.id}", cache_key)
+        if sil_hash:
+            try:
+                raw_sil = db.get_setting("silhouette_cache")
+                sil_map = json.loads(raw_sil) if raw_sil else {}
+                if not isinstance(sil_map, dict):
+                    sil_map = {}
+                sil_map[sil_hash] = name
+                db.set_setting("silhouette_cache", json.dumps(sil_map, ensure_ascii=False))
+            except Exception as exc:
+                logging.debug("Silhouette save skipped: %s", exc)
         await message.answer(f"Pokemon: <b>{html.escape(name)}</b>")
     except Exception as exc:
         logging.warning("/answer error: %s: %s", type(exc).__name__, exc)
