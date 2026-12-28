@@ -120,7 +120,7 @@ async def start_readonly_listener(
                 return
 
             # Silently index /guess PhotoStrippedSize matches for manual /answer lookup (no auto-reply spam)
-            if event.photo and guess_cache and "who's that pok" in text.lower():
+            if event.photo and guess_cache:
                 try:
                     for sz in getattr(event.photo, "sizes", None) or []:
                         raw_bytes = getattr(sz, "bytes", None)
