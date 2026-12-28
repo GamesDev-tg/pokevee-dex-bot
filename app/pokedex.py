@@ -385,7 +385,7 @@ class PokedexService:
             return name_map[q]
 
         # Fuzzy typo match
-        matches = difflib.get_close_matches(q, list(name_map.keys()), n=1, cutoff=0.72)
+        matches = difflib.get_close_matches(q, list(name_map.keys()), n=1, cutoff=0.62)
         if matches:
             return name_map[matches[0]]
         return None

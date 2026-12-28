@@ -587,7 +587,7 @@ def public_help_text() -> str:
         f"<b>Pokévee Dex (@{html.escape(settings.bot_username)})</b>\n"
         f"Companion for <b>@{html.escape(settings.pokevee_bot_username)}</b>\n\n"
         "<b>Pokémon &amp; Meta</b>\n"
-        "• <code>/build &lt;mon&gt;</code> — <b>Stats, EVs, IVs &amp; Item</b>\n"
+        "• <code>/build &lt;mon&gt;</code> · <code>/data &lt;mon&gt;</code> — <b>Full stats, EVs, IVs &amp; sets</b>\n"
         "• <code>/counter &lt;mon&gt;</code> — <b>Weaknesses &amp; counters</b>\n"
         "• <code>/catch [region]</code> — <b>Top meta catches</b>\n"
         "• <code>/move &lt;name&gt;</code> — <b>Move stats &amp; usage</b>\n"
@@ -1104,7 +1104,7 @@ async def cb_help_admin(callback: CallbackQuery) -> None:
     await callback.answer()
 
 
-@dp.message(Command("build"))
+@dp.message(Command("build", "data"))
 async def cmd_build(message: Message, bot: Bot) -> None:
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) < 2:
