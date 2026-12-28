@@ -7,13 +7,28 @@ The listener account NEVER sends, edits, or deletes any message.
 """
 
 import asyncio
+import hashlib
+import json
 import logging
+from pathlib import Path
 from typing import Awaitable, Callable
 
 from app.config import settings
 from app.parser import parse_pokevee_message
 
 logger = logging.getLogger(__name__)
+
+
+def _load_guess_cache() -> dict[str, str]:
+    path = Path(__file__).resolve().parent.parent / "data" / "guess_cache.json"
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception as exc:
+        logger.warning("Could not load guess_cache.json: %s", exc)
+        return {}
 
 
 async def start_readonly_listener(
@@ -35,6 +50,9 @@ async def start_readonly_listener(
 
     target_username = settings.pokevee_bot_username.lower()
     client = TelegramClient(StringSession(settings.tg_session), settings.tg_api_id, settings.tg_api_hash)
+    guess_cache = _load_guess_cache()
+    if guess_cache:
+        logger.info("Loaded %d pre-cached /guess Pokémon hashes.", len(guess_cache))
     seen_active_pins: set[tuple[int, int]] = set()
     seen_ended_battles: set[tuple[int, int]] = set()
     seen_pd_events: set[tuple[int, int]] = set()

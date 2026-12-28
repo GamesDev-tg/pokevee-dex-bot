@@ -1380,13 +1380,26 @@ async def cmd_answers(message: Message) -> None:
             "SELECT key, value, updated_at FROM bot_settings WHERE key LIKE ? ORDER BY updated_at DESC LIMIT 30",
             ("img_ans:%",),
         ).fetchall()
-    if not rows:
+    from pathlib import Path
+    pre_count = 0
+    gc_path = Path(__file__).resolve().parent.parent / "data" / "guess_cache.json"
+    if gc_path.exists():
+        try:
+            pre_count = len(json.loads(gc_path.read_text(encoding="utf-8")))
+        except Exception:
+            pre_count = 0
+    if not rows and not pre_count:
         await message.answer("No cached /answer entries yet.")
         return
-    lines = ["<b>Saved /answer Cache (Latest 30):</b>\n"]
+    lines = [
+        f"<b>Saved /answer Cache</b>",
+        f"• Pre-loaded /guess hashes: <b>{pre_count}</b>",
+        f"• Live DB entries shown: <b>{len(rows)}</b>\n",
+    ]
     for idx, r in enumerate(rows, 1):
         lines.append(f"<b>{idx}.</b> <code>{html.escape(r['value'])}</code>")
-    lines.append("\nEdit any entry by ID: <code>/setanswer 1 Trubbish</code>")
+    if rows:
+        lines.append("\nEdit any entry by ID: <code>/setanswer 1 Trubbish</code>")
     await message.answer("\n".join(lines))
 
 
