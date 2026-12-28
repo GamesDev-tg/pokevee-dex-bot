@@ -129,6 +129,16 @@ async def start_readonly_listener(
                         or "pokevee guess" in chat_title
                         or "pokévee guess" in chat_title
                     ):
+                        matched_name: str | None = None
+                        for sz in getattr(event.photo, "sizes", None) or []:
+                            raw_bytes = getattr(sz, "bytes", None)
+                            if raw_bytes:
+                                h = hashlib.sha256(bytes(raw_bytes)).hexdigest()
+                                if h in guess_cache:
+                                    matched_name = guess_cache[h]
+                                    break
+                        if matched_name:
+                            logger.info("Instant /guess cache hit: %s (chat=%s msg=%s)", matched_name, event.chat_id, event.id)
                         img_bytes = await event.download_media(file=bytes)
                         file_uid = str(getattr(event.photo, "id", event.id))
                         if img_bytes:
