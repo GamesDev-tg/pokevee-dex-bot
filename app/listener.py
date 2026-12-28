@@ -36,6 +36,7 @@ async def start_readonly_listener(
     on_guess_photo: Callable[[int, int, bytes, str], Awaitable[None]] | None = None,
     guess_group_username: str = "pokeveeguess",
     on_pd_received: Callable[[int, int, str | None, str, int], Awaitable[None]] | None = None,
+    on_guess_match: Callable[[int, int, str], Awaitable[None]] | None = None,
 ) -> None:
     if not (settings.tg_api_id and settings.tg_api_hash and settings.tg_session):
         logger.info("Read-only Telethon listener disabled (TG_API_ID / TG_API_HASH / TG_SESSION not set).")
@@ -117,6 +118,22 @@ async def start_readonly_listener(
                 except Exception as exc:
                     logger.warning("PD transfer listener error: %s", exc)
                 return
+
+            # Silently index /guess PhotoStrippedSize matches for manual /answer lookup (no auto-reply spam)
+            if event.photo and guess_cache and "who's that pok" in text.lower():
+                try:
+                    for sz in getattr(event.photo, "sizes", None) or []:
+                        raw_bytes = getattr(sz, "bytes", None)
+                        if raw_bytes:
+                            h = hashlib.sha256(bytes(raw_bytes)).hexdigest()
+                            if h in guess_cache:
+                                matched_name = guess_cache[h]
+                                logger.info("Cached /guess match: %s (chat=%s msg=%s)", matched_name, event.chat_id, event.id)
+                                if on_guess_match:
+                                    asyncio.create_task(on_guess_match(event.chat_id, event.id, matched_name))
+                                break
+                except Exception as exc:
+                    logger.warning("Guess cache index error: %s", exc)
 
             # Auto-answer /guess silhouettes strictly in Pokévee Guess Group (non-blocking)
             if on_guess_photo and event.photo and "who's that pok" in text.lower():

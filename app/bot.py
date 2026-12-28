@@ -1531,6 +1531,11 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         force_fresh = "fresh" in (message.text or "").lower()
         cache_key = f"img_ans:{photo.file_unique_id}"
         if not force_fresh:
+            msg_cache = db.get_setting(f"msg_ans:{message.chat.id}:{reply.message_id}")
+            if msg_cache:
+                db.set_setting(cache_key, msg_cache)
+                await message.answer(f"Pokemon: <b>{html.escape(msg_cache)}</b>")
+                return
             cached = db.get_setting(cache_key)
             if cached:
                 await message.answer(f"Pokemon: <b>{html.escape(cached)}</b>")
@@ -2642,7 +2647,16 @@ async def main() -> None:
         except Exception as exc:
             logging.warning("Auto PD ticket assignment error: %s", exc)
 
-    asyncio.create_task(start_readonly_listener(_on_live_battle, on_pd_received=_on_pd_received))
+    async def _on_guess_match(chat_id: int, msg_id: int, name: str) -> None:
+        db.set_setting(f"msg_ans:{chat_id}:{msg_id}", name)
+
+    asyncio.create_task(
+        start_readonly_listener(
+            _on_live_battle,
+            on_pd_received=_on_pd_received,
+            on_guess_match=_on_guess_match,
+        )
+    )
 
     if settings.webhook_url:
         from aiohttp import web
