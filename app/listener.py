@@ -71,7 +71,7 @@ async def start_readonly_listener(
             if not event.is_group:
                 return
             text = event.raw_text or getattr(event.message, "message", "") or ""
-            if not text.strip():
+            if not text.strip() and not event.photo:
                 return
             sender = await event.get_sender()
             if not sender:

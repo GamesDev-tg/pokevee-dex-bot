@@ -1544,20 +1544,7 @@ async def cmd_answer(message: Message, bot: Bot) -> None:
         tg_file = await bot.get_file(photo.file_id)
         buf = await bot.download_file(tg_file.file_path)
         img_bytes = buf.read()
-        sil_hash = compute_silhouette_hash(img_bytes)
-        if sil_hash and not force_fresh:
-            try:
-                raw_sil = db.get_setting("silhouette_cache")
-                sil_map = json.loads(raw_sil) if raw_sil else {}
-                if isinstance(sil_map, dict):
-                    match = find_best_silhouette_match(sil_hash, sil_map, max_distance=8)
-                    if match:
-                        matched_name, _dist = match
-                        db.set_setting(cache_key, matched_name)
-                        await message.answer(f"Pokemon: <b>{html.escape(matched_name)}</b>")
-                        return
-            except Exception as exc:
-                logging.debug("Silhouette lookup skipped: %s", exc)
+        sil_hash = None
         b64_img = base64.b64encode(img_bytes).decode("ascii")
 
         payload = {
