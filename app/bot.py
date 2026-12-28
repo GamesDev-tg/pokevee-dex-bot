@@ -43,6 +43,25 @@ from app.pokedex import (
 )
 from app.types_chart import COUNTER_MOVE_HINTS, TYPE_EMOJI, get_defensive_profile, normalize_type
 
+_SMOGON_SETS: dict[str, list[dict]] = {}
+try:
+    from pathlib import Path as _Path
+    _sp = _Path(__file__).resolve().parent.parent / "data" / "smogon_sets.json"
+    if _sp.exists():
+        _SMOGON_SETS = json.loads(_sp.read_text(encoding="utf-8"))
+except Exception:
+    _SMOGON_SETS = {}
+
+
+def get_smogon_sets(name: str) -> list[dict]:
+    q = name.strip().lower()
+    if q in _SMOGON_SETS:
+        return _SMOGON_SETS[q]
+    alt = q.replace("_", " ").replace("-", " ")
+    if alt in _SMOGON_SETS:
+        return _SMOGON_SETS[alt]
+    return []
+
 logging.basicConfig(level=logging.INFO)
 dp = Dispatcher()
 
@@ -322,6 +341,42 @@ def build_buttons(name: str) -> InlineKeyboardMarkup:
     if forms:
         base = name.strip().lower().split("-")[0].split()[0]
         rows.append([InlineKeyboardButton(text=f"Forms ({len(forms)})", callback_data=f"frm:{base}")])
+    smg = get_smogon_sets(name)
+    if smg:
+        rows.append([InlineKeyboardButton(text=f"⚔️ Competitive Sets ({len(smg)})", callback_data=f"smg:{key}:0")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def render_smogon_set_card(mon: dict, sets: list[dict], idx: int) -> str:
+    s = sets[idx]
+    moves_lines = "\n".join(f"{i}. {html.escape(m)}" for i, m in enumerate(s.get("moves") or [], 1)) or "<i>—</i>"
+    ev_str = s.get("ev_spread") or mon["ev_spread"]
+    return (
+        f"⚔️ <b>{html.escape(mon['name'])} — {html.escape(s['tier'])} Set ({idx + 1}/{len(sets)})</b>\n"
+        f"<b>{html.escape(s['label'])}</b>\n\n"
+        f"• <b>EVs:</b> <code>{html.escape(ev_str)}</code>\n"
+        f"• <b>Train Order:</b> <code>{html.escape(ev_priority_line(ev_str))}</code>\n"
+        f"• <b>Nature:</b> {html.escape(s.get('nature') or mon['nature'])}\n"
+        f"• <b>Item:</b> {html.escape(s.get('item') or suggest_item(mon['role']))}\n\n"
+        f"<b>Moveset:</b>\n{moves_lines}"
+    )
+
+
+def smogon_set_keyboard(key: str, idx: int, total: int) -> InlineKeyboardMarkup:
+    nav = []
+    if total > 1:
+        prev_i = (idx - 1) % total
+        next_i = (idx + 1) % total
+        nav.append(InlineKeyboardButton(text="⬅️ Prev", callback_data=f"smg:{key}:{prev_i}"))
+        nav.append(InlineKeyboardButton(text=f"{idx + 1}/{total}", callback_data=f"smg:{key}:{idx}"))
+        nav.append(InlineKeyboardButton(text="Next ➡️", callback_data=f"smg:{key}:{next_i}"))
+    rows = []
+    if nav:
+        rows.append(nav)
+    rows.append([
+        InlineKeyboardButton(text="📊 Back to Build", callback_data=f"bld:{key}"),
+        InlineKeyboardButton(text="DM Nature Guide", url=f"https://t.me/{settings.bot_username}?start=guide_{key}"),
+    ])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -640,6 +695,31 @@ async def cmd_start(message: Message, bot: Bot) -> None:
         f"Inline: <code>@{html.escape(settings.bot_username)} garchomp</code>",
         reply_markup=help_buttons(uid, is_admin_view=False),
     )
+
+
+@dp.callback_query(F.data.startswith("smg:"))
+async def cb_smogon_set(callback: CallbackQuery) -> None:
+    parts = (callback.data or "").split(":")
+    if len(parts) != 3:
+        await callback.answer("Invalid set.", show_alert=True)
+        return
+    _, key, idx_str = parts
+    mon = await dex.get_pokemon(key.replace("_", " "))
+    if not mon:
+        await callback.answer("Pokémon not found.", show_alert=True)
+        return
+    sets = get_smogon_sets(mon["name"])
+    if not sets:
+        await callback.answer("No competitive sets found.", show_alert=True)
+        return
+    idx = int(idx_str) % len(sets) if idx_str.isdigit() else 0
+    await edit_pokemon_card(
+        callback,
+        mon,
+        render_smogon_set_card(mon, sets, idx),
+        smogon_set_keyboard(key, idx, len(sets)),
+    )
+    await callback.answer()
 
 
 @dp.callback_query(F.data.startswith("nat:"))
