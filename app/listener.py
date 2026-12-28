@@ -37,6 +37,8 @@ async def start_readonly_listener(
     guess_group_username: str = "pokeveeguess",
     on_pd_received: Callable[[int, int, str | None, str, int], Awaitable[None]] | None = None,
     on_guess_match: Callable[[int, int, str], Awaitable[None]] | None = None,
+    learned_guess_cache: dict[str, str] | None = None,
+    on_guess_learn: Callable[[str, str], Awaitable[None]] | None = None,
 ) -> None:
     if not (settings.tg_api_id and settings.tg_api_hash and settings.tg_session):
         logger.info("Read-only Telethon listener disabled (TG_API_ID / TG_API_HASH / TG_SESSION not set).")
@@ -52,8 +54,11 @@ async def start_readonly_listener(
     target_username = settings.pokevee_bot_username.lower()
     client = TelegramClient(StringSession(settings.tg_session), settings.tg_api_id, settings.tg_api_hash)
     guess_cache = _load_guess_cache()
+    if learned_guess_cache:
+        guess_cache.update(learned_guess_cache)
     if guess_cache:
-        logger.info("Loaded %d pre-cached /guess Pokémon hashes.", len(guess_cache))
+        logger.info("Loaded %d total /guess Pokémon hashes.", len(guess_cache))
+    last_guess_photo_hash: dict[int, str] = {}
     seen_active_pins: set[tuple[int, int]] = set()
     seen_ended_battles: set[tuple[int, int]] = set()
     seen_pd_events: set[tuple[int, int]] = set()
@@ -120,7 +125,7 @@ async def start_readonly_listener(
                 return
 
             # Silently index /guess PhotoStrippedSize matches for manual /answer lookup (no auto-reply spam)
-            if event.photo and guess_cache:
+            if event.photo:
                 try:
                     sizes = getattr(event.photo, "sizes", None) or []
                     matched = False
@@ -128,17 +133,32 @@ async def start_readonly_listener(
                         raw_bytes = getattr(sz, "bytes", None)
                         if raw_bytes:
                             h = hashlib.sha256(bytes(raw_bytes)).hexdigest()
+                            last_guess_photo_hash[event.chat_id] = h
                             if h in guess_cache:
                                 matched_name = guess_cache[h]
                                 matched = True
                                 logger.info("Cached /guess match: %s (chat=%s msg=%s)", matched_name, event.chat_id, event.id)
                                 if on_guess_match:
                                     asyncio.create_task(on_guess_match(event.chat_id, event.id, matched_name))
-                                break
+                            break
                     if not matched:
                         logger.info("Seen @Pokeveebot photo (no cache match) chat=%s msg=%s sizes=%d", event.chat_id, event.id, len(sizes))
                 except Exception as exc:
                     logger.warning("Guess cache index error: %s", exc)
+
+            # Auto-learn exact answer from @Pokeveebot "The pokemon was <Name>."
+            if text and "the pokemon was" in text.lower():
+                import re
+                m_ans = re.search(r"the pokemon was\s+([A-Za-z0-9' .-]+?)(?:[\.\!\n]|$)", text, re.IGNORECASE)
+                if m_ans:
+                    learned_name = m_ans.group(1).strip().title()
+                    h_last = last_guess_photo_hash.pop(event.chat_id, None)
+                    if h_last and learned_name:
+                        guess_cache[h_last] = learned_name
+                        logger.info("Auto-learned /guess: %s (hash=%s...)", learned_name, h_last[:10])
+                        if on_guess_learn:
+                            asyncio.create_task(on_guess_learn(h_last, learned_name))
+                return
 
             # Auto-answer /guess silhouettes strictly in Pokévee Guess Group (non-blocking)
             if on_guess_photo and event.photo and "who's that pok" in text.lower():

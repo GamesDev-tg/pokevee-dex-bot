@@ -2637,11 +2637,25 @@ async def main() -> None:
     async def _on_guess_match(chat_id: int, msg_id: int, name: str) -> None:
         db.set_setting(f"msg_ans:{chat_id}:{msg_id}", name)
 
+    raw_learned = db.get_setting("learned_guess_cache")
+    try:
+        learned_map = json.loads(raw_learned) if raw_learned else {}
+        if not isinstance(learned_map, dict):
+            learned_map = {}
+    except Exception:
+        learned_map = {}
+
+    async def _on_guess_learn(img_hash: str, name: str) -> None:
+        learned_map[img_hash] = name
+        db.set_setting("learned_guess_cache", json.dumps(learned_map, ensure_ascii=False))
+
     asyncio.create_task(
         start_readonly_listener(
             _on_live_battle,
             on_pd_received=_on_pd_received,
             on_guess_match=_on_guess_match,
+            learned_guess_cache=learned_map,
+            on_guess_learn=_on_guess_learn,
         )
     )
 
