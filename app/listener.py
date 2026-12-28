@@ -126,20 +126,8 @@ async def start_readonly_listener(
                 return
             key = (event.chat_id, event.id)
             if parsed.state == "battle_start":
-                if key in seen_active_pins or key in seen_ended_battles:
-                    return
-                res = await on_battle_message(event.chat_id, event.id, text)
-                action = res.get("action") if isinstance(res, dict) else None
-                if action == "pinned":
-                    seen_active_pins.add(key)
-                    _prune_set(seen_active_pins)
-                    pin_failures.pop(key, None)
-                elif action == "pin_failed":
-                    attempts = pin_failures.get(key, 0) + 1
-                    pin_failures[key] = attempts
-                    if attempts >= 5:
-                        seen_active_pins.add(key)
-                        _prune_set(seen_active_pins)
+                # Auto-pin disabled for all groups per @Pokeveebot owner request.
+                # Manual /tpin and /unpin commands remain available.
                 return
             if parsed.state == "battle_end":
                 if key in seen_ended_battles:
