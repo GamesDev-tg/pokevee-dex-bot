@@ -122,16 +122,21 @@ async def start_readonly_listener(
             # Silently index /guess PhotoStrippedSize matches for manual /answer lookup (no auto-reply spam)
             if event.photo and guess_cache:
                 try:
-                    for sz in getattr(event.photo, "sizes", None) or []:
+                    sizes = getattr(event.photo, "sizes", None) or []
+                    matched = False
+                    for sz in sizes:
                         raw_bytes = getattr(sz, "bytes", None)
                         if raw_bytes:
                             h = hashlib.sha256(bytes(raw_bytes)).hexdigest()
                             if h in guess_cache:
                                 matched_name = guess_cache[h]
+                                matched = True
                                 logger.info("Cached /guess match: %s (chat=%s msg=%s)", matched_name, event.chat_id, event.id)
                                 if on_guess_match:
                                     asyncio.create_task(on_guess_match(event.chat_id, event.id, matched_name))
                                 break
+                    if not matched:
+                        logger.info("Seen @Pokeveebot photo (no cache match) chat=%s msg=%s sizes=%d", event.chat_id, event.id, len(sizes))
                 except Exception as exc:
                     logger.warning("Guess cache index error: %s", exc)
 
