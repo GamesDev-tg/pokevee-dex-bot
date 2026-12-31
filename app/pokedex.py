@@ -368,7 +368,7 @@ class PokedexService:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def find_local(self, query: str) -> dict | None:
+    def find_local(self, query: str, allow_fuzzy: bool = True) -> dict | None:
         q = query.strip().lower()
         if not q:
             return None
@@ -384,8 +384,11 @@ class PokedexService:
         if q in name_map:
             return name_map[q]
 
-        # Fuzzy typo match
-        matches = difflib.get_close_matches(q, list(name_map.keys()), n=1, cutoff=0.62)
+        if not allow_fuzzy:
+            return None
+
+        # Fuzzy typo match (only used as fallback after PokéAPI misses)
+        matches = difflib.get_close_matches(q, list(name_map.keys()), n=1, cutoff=0.78)
         if matches:
             return name_map[matches[0]]
         return None
@@ -396,21 +399,15 @@ class PokedexService:
         if arceus:
             return arceus
 
-        # 2. If query asks for a specific alternate form (mega/alola/galar/hisui/primal/origin/etc.),
-        #    resolve via normalized PokéAPI slug before fuzzy-matching base names.
-        q_low = query.strip().lower()
-        form_hints = ("mega", "alola", "galar", "hisui", "paldea", "primal", "ultra", "origin", "crowned", "therian", "ice", "shadow", "dusk", "dawn", "-")
-        is_explicit_form = any(h in q_low for h in form_hints)
-
-        if not is_explicit_form:
-            local = self.find_local(query)
-            if local:
-                return local
+        # 2. Check exact local cache first (never fuzzy-match before asking PokéAPI!)
+        local_exact = self.find_local(query, allow_fuzzy=False)
+        if local_exact:
+            return local_exact
 
         slug = normalize_form_slug(query)
         # Check cache for exact slug first
-        cached_exact = self.find_local(slug)
-        if cached_exact and cached_exact["name"].lower().replace(" ", "-") == slug:
+        cached_exact = self.find_local(slug, allow_fuzzy=False)
+        if cached_exact:
             return cached_exact
 
         try:
