@@ -146,12 +146,6 @@ def render_build_card(mon: dict) -> str:
     weak_line = " · ".join(weak_parts) or "None"
     dex_str = f"#{mon['dex']:03d} " if mon.get("dex") else ""
 
-    moves_note = (
-        "\n".join(f"{i}. {html.escape(m)}" for i, m in enumerate(mon["moveset"], 1))
-        if mon.get("moveset")
-        else "<i>Not added yet (customizable later)</i>"
-    )
-
     return (
         f"<b>{dex_str}{html.escape(mon['name'])}</b> · {format_types(mon['types'])}\n"
         f"<b>BST:</b> {bst} · <b>Role:</b> {html.escape(mon['role'])}\n\n"
@@ -167,9 +161,7 @@ def render_build_card(mon: dict) -> str:
         f"• <b>Train Order:</b> <code>{html.escape(ev_priority_line(mon['ev_spread']))}</code>\n"
         f"• <b>IVs:</b> <code>{html.escape(iv_recommendation(mon))}</code>\n"
         f"• <b>Nature:</b> {html.escape(mon['nature'])}\n"
-        f"• <b>Item:</b> {html.escape(suggest_item(mon['role']))}\n"
-        f"• <b>Why:</b> <i>{html.escape(explain_ev_build(mon))}</i>\n"
-        f"• <b>Moveset:</b> {moves_note}\n\n"
+        f"• <b>Why:</b> <i>{html.escape(explain_ev_build(mon))}</i>\n\n"
         f"<b>Weaknesses:</b> {weak_line}"
     )
 
@@ -349,16 +341,13 @@ def build_buttons(name: str) -> InlineKeyboardMarkup:
 
 def render_smogon_set_card(mon: dict, sets: list[dict], idx: int) -> str:
     s = sets[idx]
-    moves_lines = "\n".join(f"{i}. {html.escape(m)}" for i, m in enumerate(s.get("moves") or [], 1)) or "<i>—</i>"
     ev_str = s.get("ev_spread") or mon["ev_spread"]
     return (
         f"⚔️ <b>{html.escape(mon['name'])} — {html.escape(s['tier'])} Set ({idx + 1}/{len(sets)})</b>\n"
         f"<b>{html.escape(s['label'])}</b>\n\n"
         f"• <b>EVs:</b> <code>{html.escape(ev_str)}</code>\n"
         f"• <b>Train Order:</b> <code>{html.escape(ev_priority_line(ev_str))}</code>\n"
-        f"• <b>Nature:</b> {html.escape(s.get('nature') or mon['nature'])}\n"
-        f"• <b>Item:</b> {html.escape(s.get('item') or suggest_item(mon['role']))}\n\n"
-        f"<b>Moveset:</b>\n{moves_lines}"
+        f"• <b>Nature:</b> {html.escape(s.get('nature') or mon['nature'])}"
     )
 
 
@@ -413,8 +402,7 @@ def render_dm_nature_result(mon: dict, nature_name: str) -> str:
         f"{format_types(mon['types'])} · <b>Role:</b> {html.escape(mon['role'])}\n",
         f"• <b>EV Spread:</b> <code>{html.escape(mon['ev_spread'])}</code>",
         f"• <b>Train Order:</b> <code>{html.escape(ev_priority_line(mon['ev_spread']))}</code>",
-        f"• <b>IV Priority:</b> <code>{html.escape(iv_recommendation(mon))}</code>",
-        f"• <b>Best Item:</b> {html.escape(suggest_item(mon['role']))}\n",
+        f"• <b>IV Priority:</b> <code>{html.escape(iv_recommendation(mon))}</code>\n",
         "<code>Stat   Lv.50  Lv.100</code>",
     ]
     for k, lbl in labels:
@@ -1432,8 +1420,50 @@ async def cmd_stats(message: Message) -> None:
     await message.answer("\n".join(lines))
 
 
-@dp.message(Command("natures"))
+_NATURE_INFO: dict[str, tuple[str, str, str]] = {
+    "lonely": ("+10% Atk", "-10% Def", "Mixed physical attackers that don't mind lower Defense."),
+    "adamant": ("+10% Atk", "-10% SpA", "Best for physical attackers that don't use special moves."),
+    "naughty": ("+10% Atk", "-10% SpD", "Physical/mixed attackers avoiding SpA drops."),
+    "brave": ("+10% Atk", "-10% Spe", "Slow Trick Room physical breakers."),
+    "bold": ("+10% Def", "-10% Atk", "Physical walls that rely on special attacks or status."),
+    "impish": ("+10% Def", "-10% SpA", "Physical tanks using physical moves."),
+    "lax": ("+10% Def", "-10% SpD", "Rare; favors Defense over Special Defense."),
+    "relaxed": ("+10% Def", "-10% Spe", "Slow physical walls / Trick Room tanks."),
+    "modest": ("+10% SpA", "-10% Atk", "Best for special attackers that don't need max Speed."),
+    "mild": ("+10% SpA", "-10% Def", "Mixed special attackers."),
+    "rash": ("+10% SpA", "-10% SpD", "Mixed special breakers."),
+    "quiet": ("+10% SpA", "-10% Spe", "Slow Trick Room special attackers."),
+    "calm": ("+10% SpD", "-10% Atk", "Special walls using special attacks or status."),
+    "gentle": ("+10% SpD", "-10% Def", "Rare; favors Special Defense over Defense."),
+    "careful": ("+10% SpD", "-10% SpA", "Special tanks using physical moves."),
+    "sassy": ("+10% SpD", "-10% Spe", "Slow special walls / Trick Room tanks."),
+    "timid": ("+10% Spe", "-10% Atk", "Best for fast special sweepers."),
+    "hasty": ("+10% Spe", "-10% Def", "Fast mixed attackers avoiding Attack/SpA drops."),
+    "jolly": ("+10% Spe", "-10% SpA", "Best for fast physical sweepers."),
+    "naive": ("+10% Spe", "-10% SpD", "Fast mixed attackers keeping both offenses."),
+    "hardy": ("Neutral", "None", "No stat changes."),
+    "docile": ("Neutral", "None", "No stat changes."),
+    "serious": ("Neutral", "None", "No stat changes."),
+    "bashful": ("Neutral", "None", "No stat changes."),
+    "quirky": ("Neutral", "None", "No stat changes."),
+}
+
+
+@dp.message(Command("natures", "nature"))
 async def cmd_natures(message: Message) -> None:
+    parts = (message.text or "").split(maxsplit=1)
+    if len(parts) == 2 and parts[1].strip():
+        q = parts[1].strip().lower()
+        info = _NATURE_INFO.get(q)
+        if info:
+            inc, dec, role = info
+            await message.answer(
+                f"<b>{q.title()} Nature</b> · <b>{inc}</b> / <b>{dec}</b>\n"
+                f"<i>{role}</i>"
+            )
+            return
+        await message.answer(f"Nature <b>{html.escape(parts[1].strip())}</b> not found.\n\n" + NATURES_CHEATSHEET)
+        return
     await message.answer(NATURES_CHEATSHEET)
 
 
